@@ -3,6 +3,14 @@
 The version is kept in `VERSION` and printed by `alntools version` (also `-v`, `--version`).
 The ALN binary format is unchanged since 1.00, so existing `.aln` files do not need to be rebuilt.
 
+## Unreleased
+
+- New `seg_junctions` command reports per-read junctions between configured flank segment sides,
+  classifying what lies between them (nothing, middle segment, large insertion, or middle deletion).
+  Outputs `junctions.txt` and `insertions.fasta`.
+- Read-path alignment selection and interval logic shared with `seg_matrix` now lives in `SegPath`;
+  `seg_matrix` output is unchanged.
+
 ## Migrating from 1.00
 
 Rebuild the tool and rerun the commands whose output changed (listed below). In short:

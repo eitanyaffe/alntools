@@ -22,7 +22,7 @@ TEST_MIN_CONSENSUS_COVERAGE = 3
 
 .PHONY: test test_basic test_full test_query_full test_query_bin \
 test_query_pileup test_query_consensus test_query_variants test_coverage test_query_all test_R_all test_R_commands test_R_plot \
-test_create_dense_paf test_genes test_rearrange test_rearrange_basic test_rearrange_reference clean-test test-r-load
+test_create_dense_paf test_genes test_rearrange test_rearrange_basic test_rearrange_reference test_seg_junctions clean-test test-r-load
 
 ########################################################################################
 # creating aln files
@@ -312,6 +312,18 @@ test_rearrange_reference: $(TARGET)
 # Combined rearrangement tests
 test_rearrange: test_rearrange_basic test_rearrange_reference
 	@echo "all rearrangement tests completed successfully"
+
+########################################################################################
+# seg_junctions test
+########################################################################################
+
+test_seg_junctions: $(TARGET)
+	@echo "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+	@echo "running SEG_JUNCTIONS TEST"
+	ALNTOOLS=$(TARGET) python3 scripts/test_seg_junctions.py \
+		$(TEST_OUTPUT_DIR)/seg_junctions_gen $(TEST_OUTPUT_DIR)/seg_junctions_run
+	@echo "SEG_JUNCTIONS TEST completed successfully"
+	@echo "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
 
 ########################################################################################
 # Clean test outputs

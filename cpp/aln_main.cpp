@@ -27,6 +27,7 @@ int segments_main(const char* name, int argc, char** argv);
 int cov_matrix_main(const char* name, int argc, char** argv);
 int csegment_coverage_main(const char* name, int argc, char** argv);
 int seg_matrix_main(const char* name, int argc, char** argv);
+int seg_junctions_main(const char* name, int argc, char** argv);
 int inspect_read_main(const char* name, int argc, char** argv);
 int get_read_ids_main(const char* name, int argc, char** argv);
 int cov_intervals_main(const char* name, int argc, char** argv);
@@ -56,6 +57,7 @@ void usage(const char* name)
   fprintf(stderr, "  cov_matrix: generate coverage matrix for segments across multiple libraries\n");
   fprintf(stderr, "  csegment_coverage: generate unique read coverage for csegments across multiple libraries\n");
   fprintf(stderr, "  seg_matrix: generate segment adjacency and reach matrices from read alignments\n");
+  fprintf(stderr, "  seg_junctions: report read junctions between flank segment sides and what lies between them\n");
   fprintf(stderr, "  homologs: find homologous regions using kmer-based search\n");
   fprintf(stderr, "  inspect_read: print detailed information about a specific read\n");
   fprintf(stderr, "  get_read_ids: assign each read to the bin with the longest segment intersection\n");
@@ -110,6 +112,8 @@ int main(int argc, char** argv)
     rc = csegment_coverage_main(name.c_str(), argc - 1, argv + 1);
   } else if (command == "seg_matrix") {
     rc = seg_matrix_main(name.c_str(), argc - 1, argv + 1);
+  } else if (command == "seg_junctions") {
+    rc = seg_junctions_main(name.c_str(), argc - 1, argv + 1);
   } else if (command == "homologs") {
     rc = homologs_main(name.c_str(), argc - 1, argv + 1);
   } else if (command == "inspect_read") {
