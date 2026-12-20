@@ -20,6 +20,7 @@ alntools construct -ifn_paf <input.paf> -ofn <output.aln> [options]
 * `-ifn_contigs <fn>`: Input contig FASTA file (required if `-verify T`).
 * `-max_reads <int>`: Process only the first N alignments (0 means all, default: `0`).
 * `-quit_on_error <T|F>`: Exit immediately if an error is encountered during parsing or verification (default: `true`).
+* `-no_mutations <T|F>`: Keep only the number of mutations of each alignment, not the mutations themselves (default: `false`). The file is much smaller; it is read by `segments`, `info` and `extract`, and refused by commands that need the mutations.
 
 ## Example
 

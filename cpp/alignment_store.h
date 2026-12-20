@@ -32,6 +32,7 @@ class AlignmentStore {
   bool loaded_ = false; // Flag to prevent additions after loading
   int last_min_indel_length_ = -1; // cache for count_short_indels optimization
   bool read_alignment_index_built_ = false; // flag to track if read index is built
+  bool has_mutations_ = true; // false for a file built without mutations
 
   public:
   // Add methods
@@ -58,8 +59,11 @@ class AlignmentStore {
   void export_tab_delimited(const string& prefix);
 
   // Save and load methods
-  void save(const string& filename);
-  void load(const string& filename);
+  // keep_mutations false writes only the number of mutations of each alignment
+  void save(const string& filename, bool keep_mutations = true);
+  // a file built without mutations is refused unless allow_no_mutations is true
+  void load(const string& filename, bool allow_no_mutations = false);
+  bool has_mutations() const { return has_mutations_; }
 
   // Organize alignments
   void organize_alignments();

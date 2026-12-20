@@ -1,9 +1,14 @@
 # alntools version log
 
 The version is kept in `VERSION` and printed by `alntools version` (also `-v`, `--version`).
-The ALN binary format is unchanged since 1.00, so existing `.aln` files do not need to be rebuilt.
+The ALN binary format with mutations is unchanged since 1.00, so existing `.aln` files do not need
+to be rebuilt.
 
 ## Unreleased
+
+- `construct -no_mutations T` writes a compact `.aln` that keeps, for each alignment, only the number
+  of mutations. `segments`, `info` and `extract` read such a file; every other command refuses it.
+  Files built without the flag are byte-identical to before.
 
 - New `seg_junctions` command reports per-read junctions between configured flank segment sides,
   classifying what lies between them (nothing, middle segment, large insertion, or middle deletion).

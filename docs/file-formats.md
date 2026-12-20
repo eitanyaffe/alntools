@@ -383,4 +383,7 @@ The ALN format is a binary format optimized for fast querying. It stores:
 - Mutation information from PAF cs:Z: tags
 - Indexing structures for efficient queries
 
+A file built with `construct -no_mutations T` stores the number of mutations of each alignment in
+place of the mutations. It is read only by `segments`, `info` and `extract`.
+
 Use the `extract` command to convert ALN files to readable tab-delimited formats for inspection.

@@ -108,6 +108,8 @@ struct Alignment {
   vector<uint32_t> mutations;
   // count of short indels (not streamed to/from file)
   int short_indel_count;
+  // mutations counted but not kept, in files built without mutations
+  uint32_t unlisted_mutations;
 
   Alignment(uint32_t read_idx = 0, uint32_t contig_idx = 0,
       uint32_t c_start = 0, uint32_t c_end = 0,
@@ -121,6 +123,7 @@ struct Alignment {
       , contig_end(c_end)
       , is_reverse(is_rev)
       , short_indel_count(0)
+      , unlisted_mutations(0)
   {
   }
 
@@ -136,10 +139,16 @@ struct Alignment {
     mutations.clear();
   }
 
+  // all mutations of the alignment, kept or only counted
+  size_t get_total_mutations() const
+  {
+    return mutations.size() + unlisted_mutations;
+  }
+
   // get effective mutation count (total mutations minus short indels)
   int get_mutation_count() const
   {
-    return static_cast<int>(mutations.size()) - short_indel_count;
+    return static_cast<int>(get_total_mutations()) - short_indel_count;
   }
 };
 

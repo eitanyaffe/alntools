@@ -12,7 +12,7 @@ void extract_command(const string& aln_file, const string& output_prefix)
   cout << "Reading alignment file: " << aln_file << "\n";
 
   AlignmentStore store;
-  store.load(aln_file);
+  store.load(aln_file, true);
 
   store.export_tab_delimited(output_prefix);
 }

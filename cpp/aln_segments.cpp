@@ -175,7 +175,7 @@ int segments_main(const char* name, int argc, char** argv)
         
         cout << "loading library " << lib_id << " from " << aln_file << endl;
         AlignmentStore store;
-        store.load(aln_file);
+        store.load(aln_file, true);
         
         // build read-to-alignment index
         if (!store.is_read_alignment_index_built()) {

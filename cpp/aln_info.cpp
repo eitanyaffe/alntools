@@ -18,7 +18,7 @@ void info_command(const string& aln_file)
   cout << "loading alignment file " << aln_file << " (" << size_mb << " MB)" << endl;
 
   AlignmentStore store;
-  store.load(aln_file);
+  store.load(aln_file, true);
 
   cout << "Total alignments: " << store.get_alignment_count() << "\n";
   cout << "Total reads: " << store.get_read_count() << "\n";
@@ -33,11 +33,12 @@ void info_command(const string& aln_file)
 
   size_t total_mutations = 0;
   for (const auto& aln : store.get_alignments()) {
-    total_mutations += aln.mutations.size();
+    total_mutations += aln.get_total_mutations();
   }
 
   double avg_mutations = store.get_alignment_count() > 0 ? static_cast<double>(total_mutations) / store.get_alignment_count() : 0;
 
+  cout << "Mutations kept: " << (store.has_mutations() ? "yes" : "no, counts only") << "\n";
   cout << "Total mutations: " << total_mutations << "\n";
   cout << "Average mutations per alignment: " << avg_mutations << "\n";
 }

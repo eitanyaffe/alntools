@@ -14,7 +14,7 @@ void construct_command(
     const string& ifn_reads,
     bool should_verify,
     const string& aln_file, int max_reads,
-    bool quit_on_error)
+    bool quit_on_error, bool no_mutations)
 {
   PafReader reader;
   AlignmentStore store;
@@ -28,7 +28,7 @@ void construct_command(
   reader.read_paf(ifn_paf, store, max_reads, should_verify, quit_on_error);
 
   cout << "Writing alignment file: " << aln_file << "\n";
-  store.save(aln_file);
+  store.save(aln_file, !no_mutations);
 
   cout << "Reads: " << store.get_read_count() << "\n";
   cout << "Alignments: " << store.get_alignment_count() << "\n";
@@ -45,6 +45,8 @@ void construct_params(const char* name, int argc, char** argv, Parameters& param
       new ParserFilename("input contig FASTA file (used only if verifying alignments)"), false);
   params.add_parser("max_reads", new ParserInteger("use only this number of alignments (0: all)", 0), false);
   params.add_parser("quit_on_error", new ParserBoolean("quit on error", true), false);
+  params.add_parser("no_mutations",
+      new ParserBoolean("keep only the number of mutations of each alignment", false), false);
 
   if (argc == 1) {
     params.usage(name);
@@ -70,7 +72,9 @@ int construct_main(const char* name, int argc, char** argv)
   string ofn = params.get_string("ofn");
   int max_reads = params.get_int("max_reads");
   bool quit_on_error = params.get_bool("quit_on_error");
-  construct_command(ifn_paf, ifn_contigs, ifn_reads, should_verify, ofn, max_reads, quit_on_error);
+  bool no_mutations = params.get_bool("no_mutations");
+  construct_command(ifn_paf, ifn_contigs, ifn_reads, should_verify, ofn, max_reads, quit_on_error,
+      no_mutations);
 
   return 0;
 }

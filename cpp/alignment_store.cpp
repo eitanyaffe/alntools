@@ -48,13 +48,13 @@ const Mutation& AlignmentStore::get_mutation(uint32_t contig_idx, uint32_t mutat
   return contig_it->second[mutation_idx];
 }
 
-void AlignmentStore::save(const string& filename)
+void AlignmentStore::save(const string& filename, bool keep_mutations)
 {
   ofstream file(filename, ios::binary);
   massert(file.is_open(), "error opening file for writing: %s", filename.c_str());
 
-  // Define a magic number/version for the format
-  const string MAGIC_NUMBER = "ALNSTV2";
+  // V2 holds the mutations; V3 holds only their number per alignment
+  const string MAGIC_NUMBER = keep_mutations ? "ALNSTV2" : "ALNSTV3";
   file.write(MAGIC_NUMBER.c_str(), MAGIC_NUMBER.size());
 
   // Save contigs
@@ -74,25 +74,27 @@ void AlignmentStore::save(const string& filename)
   }
 
   // Save mutations_ map
-  size_t num_contigs_with_mutations = mutations_.size();
-  file.write(reinterpret_cast<const char*>(&num_contigs_with_mutations), sizeof(num_contigs_with_mutations));
+  if (keep_mutations) {
+    size_t num_contigs_with_mutations = mutations_.size();
+    file.write(reinterpret_cast<const char*>(&num_contigs_with_mutations), sizeof(num_contigs_with_mutations));
 
-  for (const auto& pair : mutations_) {
-    uint32_t contig_index = pair.first;
-    const auto& mutations_vec = pair.second;
-    size_t num_mutations_for_contig = mutations_vec.size();
+    for (const auto& pair : mutations_) {
+      uint32_t contig_index = pair.first;
+      const auto& mutations_vec = pair.second;
+      size_t num_mutations_for_contig = mutations_vec.size();
 
-    file.write(reinterpret_cast<const char*>(&contig_index), sizeof(contig_index));
-    file.write(reinterpret_cast<const char*>(&num_mutations_for_contig), sizeof(num_mutations_for_contig));
+      file.write(reinterpret_cast<const char*>(&contig_index), sizeof(contig_index));
+      file.write(reinterpret_cast<const char*>(&num_mutations_for_contig), sizeof(num_mutations_for_contig));
 
-    // Save each mutation for this contig
-    for (const auto& mutation : mutations_vec) {
-      // Write type (as underlying type, likely char or int8)
-      file.write(reinterpret_cast<const char*>(&mutation.type), sizeof(mutation.type));
-      // Always save position as uint32_t
-      file.write(reinterpret_cast<const char*>(&mutation.position), sizeof(mutation.position));
-      // Write the single nts string
-      write_string(file, mutation.nts);
+      // Save each mutation for this contig
+      for (const auto& mutation : mutations_vec) {
+        // Write type (as underlying type, likely char or int8)
+        file.write(reinterpret_cast<const char*>(&mutation.type), sizeof(mutation.type));
+        // Always save position as uint32_t
+        file.write(reinterpret_cast<const char*>(&mutation.position), sizeof(mutation.position));
+        // Write the single nts string
+        write_string(file, mutation.nts);
+      }
     }
   }
 
@@ -108,6 +110,12 @@ void AlignmentStore::save(const string& filename)
     file.write(reinterpret_cast<const char*>(&alignment.contig_start), sizeof(alignment.contig_start));
     file.write(reinterpret_cast<const char*>(&alignment.contig_end), sizeof(alignment.contig_end));
     file.write(reinterpret_cast<const char*>(&alignment.is_reverse), sizeof(alignment.is_reverse));
+
+    if (!keep_mutations) {
+      uint32_t mutation_count = static_cast<uint32_t>(alignment.get_total_mutations());
+      file.write(reinterpret_cast<const char*>(&mutation_count), sizeof(mutation_count));
+      continue;
+    }
 
     // Write mutation indices
     size_t num_mutation_indices = alignment.mutations.size(); // Now vector<uint32_t>
@@ -126,17 +134,22 @@ void AlignmentStore::save(const string& filename)
   organize_alignments();
 }
 
-void AlignmentStore::load(const string& filename)
+void AlignmentStore::load(const string& filename, bool allow_no_mutations)
 {
   ifstream file(filename, ios::binary);
   massert(file.is_open(), "error opening file for reading: %s", filename.c_str());
 
-  // Verify magic number
-  const string EXPECTED_MAGIC = "ALNSTV2";
+  // Verify magic number: V2 holds the mutations, V3 only their number per alignment
+  const size_t MAGIC_SIZE = 7;
   char magic_buffer[8];
-  file.read(magic_buffer, EXPECTED_MAGIC.size());
-  massert(file.good() && string(magic_buffer, EXPECTED_MAGIC.size()) == EXPECTED_MAGIC,
+  file.read(magic_buffer, MAGIC_SIZE);
+  string magic = file.good() ? string(magic_buffer, MAGIC_SIZE) : "";
+  massert(magic == "ALNSTV2" || magic == "ALNSTV3",
       "invalid file format or version: %s", filename.c_str());
+  has_mutations_ = (magic == "ALNSTV2");
+  massert(has_mutations_ || allow_no_mutations,
+      "file was built without mutations (construct -no_mutations T) and this command needs them: %s",
+      filename.c_str());
 
   // Clear existing data
   contigs_.clear();
@@ -174,8 +187,10 @@ void AlignmentStore::load(const string& filename)
   }
 
   // Load mutations_ map
-  size_t num_contigs_with_mutations;
-  file.read(reinterpret_cast<char*>(&num_contigs_with_mutations), sizeof(num_contigs_with_mutations));
+  size_t num_contigs_with_mutations = 0;
+  if (has_mutations_) {
+    file.read(reinterpret_cast<char*>(&num_contigs_with_mutations), sizeof(num_contigs_with_mutations));
+  }
 
   for (size_t i = 0; i < num_contigs_with_mutations; ++i) {
     uint32_t contig_index;
@@ -221,6 +236,12 @@ void AlignmentStore::load(const string& filename)
     file.read(reinterpret_cast<char*>(&alignment.contig_start), sizeof(alignment.contig_start));
     file.read(reinterpret_cast<char*>(&alignment.contig_end), sizeof(alignment.contig_end));
     file.read(reinterpret_cast<char*>(&alignment.is_reverse), sizeof(alignment.is_reverse));
+
+    if (!has_mutations_) {
+      file.read(reinterpret_cast<char*>(&alignment.unlisted_mutations), sizeof(alignment.unlisted_mutations));
+      alignments_.push_back(std::move(alignment));
+      continue;
+    }
 
     // Read mutation indices
     size_t num_mutation_indices;
@@ -311,7 +332,7 @@ void AlignmentStore::export_tab_delimited(const string& prefix)
                    << contig_id << "\t"
                    << alignment.contig_start << "\t"
                    << alignment.contig_end << "\t"
-                   << alignment.mutations.size() << "\t"
+                   << alignment.get_total_mutations() << "\t"
                    << (alignment.is_reverse ? "true" : "false") << "\n";
 
     // Write detailed mutation data by fetching from store
