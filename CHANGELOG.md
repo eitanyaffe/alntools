@@ -7,10 +7,12 @@ to be rebuilt.
 ## Unreleased
 
 - `segments -style assembly` takes breakpoints from alignments of contigs against contigs instead of
-  reads: the ends of intervals whose two ends are shared by at least `-min_interval_support` alignments.
-  Among overlapping intervals one is chosen by weight (`-interval_weight`, `-interval_length_power`,
-  `-interval_select`). It reads gzipped and no-mutations ALN files and writes `intervals.txt`,
-  `breakpoints.txt` and `segments.txt`. The default style `reads` is unchanged.
+  reads. Alignments whose two ends are close form a group, and a group of at least
+  `-min_interval_support` alignments gives one interval at its most frequent ends. Intervals are taken
+  by weight (`-interval_weight`, `-interval_length_power`) and each end becomes a breakpoint unless it
+  is inside an interval taken before or too close to a breakpoint for a segment of its own. It reads
+  gzipped and no-mutations ALN files and writes `intervals.txt`, `breakpoints.txt` and `segments.txt`.
+  The default style `reads` is unchanged.
 
 - `construct -no_mutations T` writes a compact `.aln` that keeps, for each alignment, only the number
   of mutations. `segments`, `info` and `extract` read such a file; every other command refuses it.

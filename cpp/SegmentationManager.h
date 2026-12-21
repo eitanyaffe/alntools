@@ -100,7 +100,6 @@ public:
                           int min_flank_length,
                           bool weight_by_libraries,
                           double weight_length_power,
-                          bool select_greedy,
                           const std::string& tmp_dir);
     
     // output functions
@@ -146,7 +145,7 @@ private:
     void write_segments_file(const std::string& odir);
     void write_intervals_file(const std::string& odir);
 
-    // breakpoints at the two ends of each selected interval
+    // breakpoints at the interval ends that were called
     void set_interval_breakpoints();
 };
 

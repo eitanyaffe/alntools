@@ -3,7 +3,7 @@
 Cuts contigs into segments at breakpoints. The breakpoints come from one of two sources, chosen with `-style`:
 
 - `reads` (default): reads aligned to the contigs. A breakpoint is where reads dangle away from the contig.
-- `assembly`: contigs of other assemblies (and of the same assembly) aligned to the contigs. A breakpoint is an end of an interval whose two ends are shared by many alignments.
+- `assembly`: contigs of other assemblies (and of the same assembly) aligned to the contigs. A breakpoint is an end of an interval whose two ends are shared by a group of alignments.
 
 ## Syntax
 
@@ -37,13 +37,12 @@ alntools segments -ifn_libraries <libraries.txt> -ifn_contig_table <contigs.txt>
 
 **Interval Parameters (assembly style):**
 * `-max_margin <int>`: Two alignment ends within this distance count as the same end (default: 20)
-* `-min_interval_support <int>`: Minimum number of alignments that share both ends of an interval (default: 10)
+* `-min_interval_support <int>`: Minimum number of alignments in the group of an interval (default: 20)
 * `-max_interval_mutations_percent <double>`: Maximum mutations percentage of an alignment that supports an interval (default: 1)
 * `-min_interval_length <int>`: Minimum interval length; shorter alignments are ignored (default: 200)
 * `-min_flank_length <int>`: An alignment end counts only if the aligned contig continues this far past it; 0 disables the test (default: 0)
-* `-interval_weight <loci|libraries>`: The weight of an interval counts its alignments (`loci`) or the libraries they come from (`libraries`) (default: loci)
+* `-interval_weight <loci|libraries>`: Intervals are taken by weight, which counts their alignments (`loci`) or the libraries they come from (`libraries`) (default: loci)
 * `-interval_length_power <double>`: The weight is multiplied by the interval length to this power; 0 ignores length (default: 0)
-* `-interval_select <group|greedy>`: How one interval is chosen among overlapping ones, see below (default: group)
 * `-tmp_dir <dir>`: Directory for unpacking gzipped ALN files (default: /tmp)
 
 **Segment Generation Parameters (both styles):**
@@ -66,9 +65,8 @@ alntools segments -ifn_libraries libraries.txt -ifn_contig_table contigs.txt -od
 # Assembly style: each library holds the contigs of one assembly aligned to the target contigs
 alntools segments -style assembly -ifn_libraries assemblies.txt -ifn_contig_table contigs.txt \
   -odir output/segments \
-  -min_interval_support 10 \
-  -max_interval_mutations_percent 1 \
-  -interval_select greedy
+  -min_interval_support 20 \
+  -max_interval_mutations_percent 1
 ```
 
 ## Input File Formats
@@ -154,26 +152,34 @@ An alignment is kept if it spans at least `min_interval_length` bp of the target
 also be followed by at least that many unaligned bp of the aligned contig, or lie within `max_margin` bp
 of the end of the target contig.
 
-### 2. Candidate intervals
+### 2. Intervals
 
-Every distinct (start, end) pair of kept alignments on a contig is a candidate. Its support is the
-number of kept alignments whose start and end both lie within `max_margin` bp of it; its libraries are
-the libraries these alignments come from. Candidates with support below `min_interval_support` are dropped.
+Two kept alignments on a contig are linked when their starts are within `max_margin` bp of each other and
+so are their ends. Alignments connected through such links form a group (single linkage). A group gives
+one interval: its start is the most frequent start in the group and its end the most frequent end (among
+equally frequent positions, the one closest to the median). The support of the interval is the number of
+alignments in the group; its libraries are the libraries they come from. Intervals with support below
+`min_interval_support`, or shorter than `min_interval_length`, are dropped.
 
-### 3. Selection among overlapping intervals
+### 3. Breakpoints
 
-The weight of a candidate is its support (or its number of libraries), multiplied by its length to the
-power `interval_length_power`. Candidates that share more than `max_margin` bp, directly or through other
-candidates, form a group. Within a group candidates are taken by decreasing weight (ties: longer first):
+The weight of an interval is its support (or its number of libraries), multiplied by its length to the
+power `interval_length_power`. Intervals are taken by decreasing weight (ties: longer first). Each end of
+an interval is judged on its own against the breakpoints called so far and the contig ends:
 
-- `group`: only the heaviest candidate of the group is selected.
-- `greedy`: a candidate is selected unless it shares more than `max_margin` bp with a candidate already
-  selected. A group of chained overlaps can therefore yield several intervals that do not overlap.
+- within `max_margin` bp of a breakpoint or a contig end: it is that position, and no breakpoint is added.
+- inside an interval taken before: the interval is trimmed to where that interval ends.
+- closer than `min_segment_length` to a breakpoint or a contig end: the interval reaches to that position,
+  so the heavier interval keeps its ends and the gap goes to the lighter one.
+- otherwise the end becomes a breakpoint (types `interval_start` and `interval_end`).
 
-### 4. Breakpoints and segments
+An interval is dropped when nothing is left of it, which is the case for an interval inside one taken
+before, or when what is left is shorter than `min_segment_length`. The part given to an interval is not
+cut by intervals taken after it.
 
-Both ends of each selected interval become breakpoints (types `interval_start` and `interval_end`), except
-at the ends of the contig. Segments are then generated as in the reads style.
+### 4. Segments
+
+Segments are generated from the breakpoints as in the reads style.
 
 ## Output Files
 
@@ -224,17 +230,18 @@ Matrix of coverage per breakpoint per library.
 - Values: Number of reads covering the breakpoint position
 
 ### intervals.txt
-Candidate intervals (assembly style), coordinates 1-based and inclusive.
+Intervals with enough support (assembly style), coordinates 1-based and inclusive.
 
 **Columns:**
 - `interval`: Interval identifier (i1, i2, ...)
 - `contig`: Contig name
 - `start`, `end`, `length`: Interval coordinates and length
-- `support`: Number of alignments sharing both ends
+- `support`: Number of alignments in the group
 - `libraries`: Number of libraries these alignments come from
-- `weight`: Weight used for selection
-- `group`: Group of overlapping candidates
-- `selected`: Whether the interval was selected (T/F)
+- `weight`: Weight that sets the order in which intervals are taken
+- `selected`: Whether the interval was given a part of the contig (T/F)
+- `start_called`, `end_called`: Whether each end became a breakpoint (T/F)
+- `kept_start`, `kept_end`: The part of the contig given to the interval (NA if not selected)
 
 ### segments.txt
 Final genomic segments defined by filtered breakpoints.

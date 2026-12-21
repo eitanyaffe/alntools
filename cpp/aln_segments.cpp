@@ -25,13 +25,12 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     params.add_parser("min_segment_length", new ParserInteger("minimum segment length for filtering breakpoints (default 200)", 200), false);
     params.add_parser("max_segment_length", new ParserInteger("maximum segment length before splitting, 0 to disable (default 0)", 0), false);
     params.add_parser("style", new ParserString("breakpoints from reads (reads) or from intervals shared by aligned contigs (assembly)", "reads"), false);
-    params.add_parser("min_interval_support", new ParserInteger("assembly style: minimum number of alignments that share both ends of an interval (default 10)", 10), false);
+    params.add_parser("min_interval_support", new ParserInteger("assembly style: minimum number of alignments in the group of an interval (default 20)", 20), false);
     params.add_parser("max_interval_mutations_percent", new ParserDouble("assembly style: maximum mutations percentage of an alignment that supports an interval (default 1)", 1.0), false);
     params.add_parser("min_interval_length", new ParserInteger("assembly style: minimum interval length (default 200)", 200), false);
     params.add_parser("min_flank_length", new ParserInteger("assembly style: an alignment end counts only if the aligned contig continues this far past it, 0 to disable (default 0)", 0), false);
-    params.add_parser("interval_weight", new ParserString("assembly style: weight of an interval counts its alignments (loci) or the libraries they come from (libraries)", "loci"), false);
+    params.add_parser("interval_weight", new ParserString("assembly style: intervals are taken by weight, which counts their alignments (loci) or the libraries they come from (libraries)", "loci"), false);
     params.add_parser("interval_length_power", new ParserDouble("assembly style: the weight is multiplied by the interval length to this power, 0 to ignore length (default 0)", 0.0), false);
-    params.add_parser("interval_select", new ParserString("assembly style: among overlapping intervals keep the heaviest of each group (group) or every interval that overlaps no heavier kept one (greedy)", "group"), false);
     params.add_parser("tmp_dir", new ParserFilename("assembly style: directory for unpacking gzipped ALN files", "/tmp"), false);
 
     if (argc == 1) {
@@ -134,11 +133,9 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     }
 
     string interval_weight = params.get_string("interval_weight");
-    string interval_select = params.get_string("interval_select");
     if ((interval_weight != "loci" && interval_weight != "libraries") ||
-        (interval_select != "group" && interval_select != "greedy") ||
         params.get_double("interval_length_power") < 0) {
-        cerr << "error: interval_weight must be loci or libraries, interval_select group or greedy, "
+        cerr << "error: interval_weight must be loci or libraries, "
              << "interval_length_power non-negative" << endl;
         exit(1);
     }
@@ -220,7 +217,6 @@ int segments_main(const char* name, int argc, char** argv)
                                  params.get_int("min_flank_length"),
                                  params.get_string("interval_weight") == "libraries",
                                  params.get_double("interval_length_power"),
-                                 params.get_string("interval_select") == "greedy",
                                  params.get_string("tmp_dir"));
         manager.write_to_csv(odir);
         cout << "segments command completed successfully" << endl;

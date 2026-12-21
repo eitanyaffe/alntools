@@ -61,7 +61,6 @@ void SegmentationManager::execute_assembly(const map<string, string>& library_fi
                                            int min_flank_length,
                                            bool weight_by_libraries,
                                            double weight_length_power,
-                                           bool select_greedy,
                                            const string& tmp_dir)
 {
     cout << "executing assembly-style segmentation across " << library_order.size()
@@ -73,7 +72,7 @@ void SegmentationManager::execute_assembly(const map<string, string>& library_fi
 
     SegIntervals detector(contig_lengths, max_margin, min_interval_support,
                           max_interval_mutations_percent, min_interval_length, min_flank_length,
-                          weight_by_libraries, weight_length_power, select_greedy);
+                          min_segment_length, weight_by_libraries, weight_length_power);
 
     for (const string& lib_id : library_order) {
         auto it = library_files.find(lib_id);
@@ -112,17 +111,13 @@ void SegmentationManager::set_interval_breakpoints()
     int breakpoint_counter = 1;
     int n_selected = 0;
 
+    // a coordinate is the last base before the cut
     for (const SegInterval& interval : intervals) {
         if (!interval.selected) {
             continue;
         }
         n_selected++;
-        auto it = contig_lengths.find(interval.contig_id);
-        massert(it != contig_lengths.end(), "contig %s not in contig table", interval.contig_id.c_str());
-        uint32_t contig_length = it->second;
-
-        // a coordinate is the last base before the cut; no cut at the two ends of the contig
-        if (interval.start > 0) {
+        if (interval.start_called) {
             AggregateBreakpoint bp("b" + to_string(breakpoint_counter++), interval.contig_id,
                                    interval.start, "interval_start");
             bp.read_support = interval.support;
@@ -130,7 +125,7 @@ void SegmentationManager::set_interval_breakpoints()
             bp.selected = true;
             aggregate_breakpoints.push_back(bp);
         }
-        if (interval.end < contig_length) {
+        if (interval.end_called) {
             AggregateBreakpoint bp("b" + to_string(breakpoint_counter++), interval.contig_id,
                                    interval.end, "interval_end");
             bp.read_support = interval.support;
@@ -803,7 +798,8 @@ void SegmentationManager::write_intervals_file(const string& odir)
     ofstream file;
     safe_open_file_for_writing(filename, file);
 
-    file << "interval\tcontig\tstart\tend\tlength\tsupport\tlibraries\tweight\tgroup\tselected" << endl;
+    file << "interval\tcontig\tstart\tend\tlength\tsupport\tlibraries\tweight\tselected"
+         << "\tstart_called\tend_called\tkept_start\tkept_end" << endl;
 
     // coordinates are 1-based and inclusive, as in the segment table
     for (const SegInterval& interval : intervals) {
@@ -815,7 +811,14 @@ void SegmentationManager::write_intervals_file(const string& odir)
              << interval.support << "\t"
              << interval.lib_count << "\t"
              << interval.weight << "\t"
-             << interval.group << "\t" << (interval.selected ? "T" : "F") << endl;
+             << (interval.selected ? "T" : "F") << "\t"
+             << (interval.start_called ? "T" : "F") << "\t"
+             << (interval.end_called ? "T" : "F") << "\t";
+        if (interval.selected) {
+            file << interval.kept_start + 1 << "\t" << interval.kept_end << endl;
+        } else {
+            file << "NA\tNA" << endl;
+        }
     }
 
     file.close();
