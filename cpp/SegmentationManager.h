@@ -3,6 +3,7 @@
 
 #include "alignment_store.h"
 #include "Segmentation.h"
+#include "SegIntervals.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -69,6 +70,10 @@ private:
     std::vector<AggregateBreakpoint> aggregate_breakpoints;
     std::vector<Segment> segments;
 
+    // assembly style: intervals found from alignments of contigs, and whether the style is on
+    std::vector<SegInterval> intervals;
+    bool assembly_style = false;
+
 public:
     SegmentationManager(const std::map<std::string, AlignmentStore>& stores,
                        const std::string& ifn_contig_table,
@@ -84,6 +89,19 @@ public:
     
     // main execution function
     void execute();
+
+    // assembly style: each library holds contigs of an assembly aligned to the contigs; libraries
+    // are loaded one at a time, and the ends of the selected intervals are the breakpoints
+    void execute_assembly(const std::map<std::string, std::string>& library_files,
+                          const std::vector<std::string>& library_order,
+                          int min_interval_support,
+                          double max_interval_mutations_percent,
+                          int min_interval_length,
+                          int min_flank_length,
+                          bool weight_by_libraries,
+                          double weight_length_power,
+                          bool select_greedy,
+                          const std::string& tmp_dir);
     
     // output functions
     void write_to_csv(const std::string& odir);
@@ -126,6 +144,10 @@ private:
     void write_support_matrix_file(const std::string& odir);
     void write_coverage_matrix_file(const std::string& odir);
     void write_segments_file(const std::string& odir);
+    void write_intervals_file(const std::string& odir);
+
+    // breakpoints at the two ends of each selected interval
+    void set_interval_breakpoints();
 };
 
 #endif // SEGMENTATION_MANAGER_H

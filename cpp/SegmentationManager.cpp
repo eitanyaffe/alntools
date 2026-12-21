@@ -1,10 +1,13 @@
 #include "SegmentationManager.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <unistd.h>
 
 using namespace std;
 
@@ -48,6 +51,97 @@ void SegmentationManager::execute()
     generate_segments();
     
     cout << "segmentation analysis completed" << endl;
+}
+
+void SegmentationManager::execute_assembly(const map<string, string>& library_files,
+                                           const vector<string>& library_order,
+                                           int min_interval_support,
+                                           double max_interval_mutations_percent,
+                                           int min_interval_length,
+                                           int min_flank_length,
+                                           bool weight_by_libraries,
+                                           double weight_length_power,
+                                           bool select_greedy,
+                                           const string& tmp_dir)
+{
+    cout << "executing assembly-style segmentation across " << library_order.size()
+         << " libraries..." << endl;
+    assembly_style = true;
+    library_ids = library_order;
+
+    load_contig_table();
+
+    SegIntervals detector(contig_lengths, max_margin, min_interval_support,
+                          max_interval_mutations_percent, min_interval_length, min_flank_length,
+                          weight_by_libraries, weight_length_power, select_greedy);
+
+    for (const string& lib_id : library_order) {
+        auto it = library_files.find(lib_id);
+        massert(it != library_files.end(), "library %s has no alignment file", lib_id.c_str());
+        string aln_file = it->second;
+
+        // a gzipped file is unpacked to a local file for the time it is read
+        bool is_gz = aln_file.size() > 3 && aln_file.compare(aln_file.size() - 3, 3, ".gz") == 0;
+        string load_file = aln_file;
+        if (is_gz) {
+            load_file = tmp_dir + "/alntools_segments_" + to_string(getpid()) + ".aln";
+            string command = "gzip -dc '" + aln_file + "' > '" + load_file + "'";
+            massert(system(command.c_str()) == 0, "could not unpack %s", aln_file.c_str());
+        }
+
+        AlignmentStore store;
+        store.load(load_file, true);
+        if (is_gz) {
+            remove(load_file.c_str());
+        }
+        detector.add_library(lib_id, store);
+    }
+
+    detector.detect();
+    intervals = detector.get_intervals();
+
+    set_interval_breakpoints();
+    generate_segments();
+
+    cout << "segmentation analysis completed" << endl;
+}
+
+void SegmentationManager::set_interval_breakpoints()
+{
+    aggregate_breakpoints.clear();
+    int breakpoint_counter = 1;
+    int n_selected = 0;
+
+    for (const SegInterval& interval : intervals) {
+        if (!interval.selected) {
+            continue;
+        }
+        n_selected++;
+        auto it = contig_lengths.find(interval.contig_id);
+        massert(it != contig_lengths.end(), "contig %s not in contig table", interval.contig_id.c_str());
+        uint32_t contig_length = it->second;
+
+        // a coordinate is the last base before the cut; no cut at the two ends of the contig
+        if (interval.start > 0) {
+            AggregateBreakpoint bp("b" + to_string(breakpoint_counter++), interval.contig_id,
+                                   interval.start, "interval_start");
+            bp.read_support = interval.support;
+            bp.frequency = 1.0;
+            bp.selected = true;
+            aggregate_breakpoints.push_back(bp);
+        }
+        if (interval.end < contig_length) {
+            AggregateBreakpoint bp("b" + to_string(breakpoint_counter++), interval.contig_id,
+                                   interval.end, "interval_end");
+            bp.read_support = interval.support;
+            bp.frequency = 1.0;
+            bp.selected = true;
+            aggregate_breakpoints.push_back(bp);
+        }
+    }
+
+    cout << "selected intervals: " << n_selected << ", breakpoints: "
+         << aggregate_breakpoints.size() << endl;
 }
 
 void SegmentationManager::load_contig_table()
@@ -580,10 +674,15 @@ void SegmentationManager::write_to_csv(const string& odir)
 {
     cout << "writing output files to directory: " << odir << endl;
     
-    write_read_breakpoints_file(odir);
+    // read-level tables exist only when breakpoints come from reads
+    if (assembly_style) {
+        write_intervals_file(odir);
+    } else {
+        write_read_breakpoints_file(odir);
+        write_support_matrix_file(odir);
+        write_coverage_matrix_file(odir);
+    }
     write_aggregate_breakpoints_file(odir);
-    write_support_matrix_file(odir);
-    write_coverage_matrix_file(odir);
     write_segments_file(odir);
     
     cout << "output files written" << endl;
@@ -694,6 +793,31 @@ void SegmentationManager::write_coverage_matrix_file(const string& odir)
         file << endl;
     }
     
+    file.close();
+    cout << "wrote " << filename << endl;
+}
+
+void SegmentationManager::write_intervals_file(const string& odir)
+{
+    string filename = odir + "/intervals.txt";
+    ofstream file;
+    safe_open_file_for_writing(filename, file);
+
+    file << "interval\tcontig\tstart\tend\tlength\tsupport\tlibraries\tweight\tgroup\tselected" << endl;
+
+    // coordinates are 1-based and inclusive, as in the segment table
+    for (const SegInterval& interval : intervals) {
+        file << interval.interval_id << "\t"
+             << interval.contig_id << "\t"
+             << interval.start + 1 << "\t"
+             << interval.end << "\t"
+             << interval.end - interval.start << "\t"
+             << interval.support << "\t"
+             << interval.lib_count << "\t"
+             << interval.weight << "\t"
+             << interval.group << "\t" << (interval.selected ? "T" : "F") << endl;
+    }
+
     file.close();
     cout << "wrote " << filename << endl;
 }

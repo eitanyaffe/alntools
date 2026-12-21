@@ -24,6 +24,15 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     params.add_parser("min_breakpoint_frequency", new ParserDouble("minimum frequency for selecting breakpoints (default 0.2)", 0.2), false);
     params.add_parser("min_segment_length", new ParserInteger("minimum segment length for filtering breakpoints (default 200)", 200), false);
     params.add_parser("max_segment_length", new ParserInteger("maximum segment length before splitting, 0 to disable (default 0)", 0), false);
+    params.add_parser("style", new ParserString("breakpoints from reads (reads) or from intervals shared by aligned contigs (assembly)", "reads"), false);
+    params.add_parser("min_interval_support", new ParserInteger("assembly style: minimum number of alignments that share both ends of an interval (default 10)", 10), false);
+    params.add_parser("max_interval_mutations_percent", new ParserDouble("assembly style: maximum mutations percentage of an alignment that supports an interval (default 1)", 1.0), false);
+    params.add_parser("min_interval_length", new ParserInteger("assembly style: minimum interval length (default 200)", 200), false);
+    params.add_parser("min_flank_length", new ParserInteger("assembly style: an alignment end counts only if the aligned contig continues this far past it, 0 to disable (default 0)", 0), false);
+    params.add_parser("interval_weight", new ParserString("assembly style: weight of an interval counts its alignments (loci) or the libraries they come from (libraries)", "loci"), false);
+    params.add_parser("interval_length_power", new ParserDouble("assembly style: the weight is multiplied by the interval length to this power, 0 to ignore length (default 0)", 0.0), false);
+    params.add_parser("interval_select", new ParserString("assembly style: among overlapping intervals keep the heaviest of each group (group) or every interval that overlaps no heavier kept one (greedy)", "group"), false);
+    params.add_parser("tmp_dir", new ParserFilename("assembly style: directory for unpacking gzipped ALN files", "/tmp"), false);
 
     if (argc == 1) {
         params.usage(name);
@@ -111,6 +120,29 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
         exit(1);
     }
 
+    string style = params.get_string("style");
+    if (style != "reads" && style != "assembly") {
+        cerr << "error: style must be reads or assembly" << endl;
+        exit(1);
+    }
+
+    if (params.get_int("min_interval_support") <= 0 || params.get_int("min_interval_length") <= 0 ||
+        params.get_int("min_flank_length") < 0) {
+        cerr << "error: min_interval_support and min_interval_length must be positive, "
+             << "min_flank_length non-negative" << endl;
+        exit(1);
+    }
+
+    string interval_weight = params.get_string("interval_weight");
+    string interval_select = params.get_string("interval_select");
+    if ((interval_weight != "loci" && interval_weight != "libraries") ||
+        (interval_select != "group" && interval_select != "greedy") ||
+        params.get_double("interval_length_power") < 0) {
+        cerr << "error: interval_weight must be loci or libraries, interval_select group or greedy, "
+             << "interval_length_power non-negative" << endl;
+        exit(1);
+    }
+
     params.print(cout);
 }
 
@@ -132,6 +164,7 @@ int segments_main(const char* name, int argc, char** argv)
     double min_breakpoint_frequency = params.get_double("min_breakpoint_frequency");
     int min_segment_length = params.get_int("min_segment_length");
     int max_segment_length = params.get_int("max_segment_length");
+    string style = params.get_string("style");
 
     cout << "segments command called:" << endl;
     if (!ifn_aln.empty()) {
@@ -155,20 +188,46 @@ int segments_main(const char* name, int argc, char** argv)
 
     // create library files map
     map<string, string> library_files;
+    vector<string> library_ids;
     
     if (!ifn_aln.empty()) {
         // single file mode
         library_files["sample"] = ifn_aln;
+        library_ids.push_back("sample");
         cout << "single library mode: using " << ifn_aln << " as library 'sample'" << endl;
     } else {
         // multi-library mode
         cout << "loading libraries from " << ifn_libraries << endl;
-        vector<string> library_ids;  // not used but required by function signature
         read_library_table(ifn_libraries, library_files, library_ids);
     }
+
+    if (odir.empty()) {
+        cerr << "error: odir must be provided" << endl;
+        exit(1);
+    }
     
-    // load all ALN stores
     map<string, AlignmentStore> stores;
+
+    if (style == "assembly") {
+        SegmentationManager manager(stores, ifn_contig_table, max_margin, min_anchor_length,
+                                    min_dangle_length, max_anchor_mutations_percent,
+                                    min_alignment_distance, min_breakpoint_read_support,
+                                    min_breakpoint_frequency, min_segment_length, max_segment_length);
+        manager.execute_assembly(library_files, library_ids,
+                                 params.get_int("min_interval_support"),
+                                 params.get_double("max_interval_mutations_percent"),
+                                 params.get_int("min_interval_length"),
+                                 params.get_int("min_flank_length"),
+                                 params.get_string("interval_weight") == "libraries",
+                                 params.get_double("interval_length_power"),
+                                 params.get_string("interval_select") == "greedy",
+                                 params.get_string("tmp_dir"));
+        manager.write_to_csv(odir);
+        cout << "segments command completed successfully" << endl;
+        return 0;
+    }
+
+    // load all ALN stores
     for (const auto& entry : library_files) {
         const string& lib_id = entry.first;
         const string& aln_file = entry.second;
@@ -191,11 +250,6 @@ int segments_main(const char* name, int argc, char** argv)
                                 min_alignment_distance, min_breakpoint_read_support,
                                 min_breakpoint_frequency, min_segment_length, max_segment_length);
     
-    // execute segmentation analysis
-    if (odir.empty()) {
-        cerr << "error: odir must be provided" << endl;
-        exit(1);
-    }
     manager.execute();
     manager.write_to_csv(odir);
 

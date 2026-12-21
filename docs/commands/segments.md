@@ -1,13 +1,16 @@
 # segments
 
-Performs segmentation analysis by detecting breakpoints in read alignments and generating genomic segments based on dangling read patterns across libraries.
+Cuts contigs into segments at breakpoints. The breakpoints come from one of two sources, chosen with `-style`:
+
+- `reads` (default): reads aligned to the contigs. A breakpoint is where reads dangle away from the contig.
+- `assembly`: contigs of other assemblies (and of the same assembly) aligned to the contigs. A breakpoint is an end of an interval whose two ends are shared by many alignments.
 
 ## Syntax
 
 ```bash
-alntools segments -ifn_aln <input.aln> -odir <output_dir> [options]
+alntools segments -ifn_aln <input.aln> -ifn_contig_table <contigs.txt> -odir <output_dir> [options]
 # OR for multi-library analysis:
-alntools segments -ifn_libraries <libraries.txt> -odir <output_dir> [options]
+alntools segments -ifn_libraries <libraries.txt> -ifn_contig_table <contigs.txt> -odir <output_dir> [options]
 ```
 
 ## Parameters
@@ -15,20 +18,35 @@ alntools segments -ifn_libraries <libraries.txt> -odir <output_dir> [options]
 **Mandatory Arguments:**
 * Either `-ifn_aln <fn>`: Single ALN file (treated as library "sample")
 * Or `-ifn_libraries <fn>`: Tab-delimited library table with header columns `lib_id` and `aln_fn`
+* `-ifn_contig_table <fn>`: Tab-delimited contig table with header columns `contig` and `length`
 * `-odir <dir>`: Output directory for result files
 
-**Breakpoint Detection Parameters:**
+**Style:**
+* `-style <reads|assembly>`: Source of the breakpoints (default: reads)
+
+**Breakpoint Detection Parameters (reads style):**
 * `-max_margin <int>`: Maximum margin tolerance for breakpoint clustering (default: 20)
 * `-min_anchor_length <int>`: Minimum anchor alignment length (default: 1000)
 * `-min_dangle_length <int>`: Minimum length for an alignment to count as a continuation of the anchor (default: 1000)
 * `-max_anchor_mutations_percent <double>`: Maximum mutations percentage for anchor alignments (default: 0.1)
 * `-min_alignment_distance <int>`: Minimum distance between anchor and a continuation on the same contig (default: 200)
 
-**Breakpoint Selection Parameters:**
+**Breakpoint Selection Parameters (reads style):**
 * `-min_breakpoint_read_support <int>`: Minimum read support for selecting breakpoints (default: 2)
 * `-min_breakpoint_frequency <double>`: Minimum frequency for selecting breakpoints (default: 0.2)
 
-**Segment Generation Parameters:**
+**Interval Parameters (assembly style):**
+* `-max_margin <int>`: Two alignment ends within this distance count as the same end (default: 20)
+* `-min_interval_support <int>`: Minimum number of alignments that share both ends of an interval (default: 10)
+* `-max_interval_mutations_percent <double>`: Maximum mutations percentage of an alignment that supports an interval (default: 1)
+* `-min_interval_length <int>`: Minimum interval length; shorter alignments are ignored (default: 200)
+* `-min_flank_length <int>`: An alignment end counts only if the aligned contig continues this far past it; 0 disables the test (default: 0)
+* `-interval_weight <loci|libraries>`: The weight of an interval counts its alignments (`loci`) or the libraries they come from (`libraries`) (default: loci)
+* `-interval_length_power <double>`: The weight is multiplied by the interval length to this power; 0 ignores length (default: 0)
+* `-interval_select <group|greedy>`: How one interval is chosen among overlapping ones, see below (default: group)
+* `-tmp_dir <dir>`: Directory for unpacking gzipped ALN files (default: /tmp)
+
+**Segment Generation Parameters (both styles):**
 * `-min_segment_length <int>`: Minimum segment length for filtering breakpoints (default: 200)
 * `-max_segment_length <int>`: Segments longer than this are split by artificial breakpoints; 0 disables splitting (default: 0)
 
@@ -36,22 +54,33 @@ alntools segments -ifn_libraries <libraries.txt> -odir <output_dir> [options]
 
 ```bash
 # Single library segmentation analysis
-alntools segments -ifn_aln output/sample.aln -odir output/segments
+alntools segments -ifn_aln output/sample.aln -ifn_contig_table contigs.txt -odir output/segments
 
 # Multi-library analysis with custom parameters
-echo -e "id\tfn\nlib1\toutput/sample1.aln\nlib2\toutput/sample2.aln" > libraries.txt
-alntools segments -ifn_libraries libraries.txt -odir output/segments \
+echo -e "lib_id\taln_fn\nlib1\toutput/sample1.aln\nlib2\toutput/sample2.aln" > libraries.txt
+alntools segments -ifn_libraries libraries.txt -ifn_contig_table contigs.txt -odir output/segments \
   -min_segment_length 500 \
   -min_breakpoint_read_support 3 \
   -min_breakpoint_frequency 0.3
+
+# Assembly style: each library holds the contigs of one assembly aligned to the target contigs
+alntools segments -style assembly -ifn_libraries assemblies.txt -ifn_contig_table contigs.txt \
+  -odir output/segments \
+  -min_interval_support 10 \
+  -max_interval_mutations_percent 1 \
+  -interval_select greedy
 ```
 
 ## Input File Formats
 
-- **ALN file**: Binary alignment file created by the `construct` command
-- **Libraries file**: Tab-delimited file with columns `id` and `fn`
+- **ALN file**: Binary alignment file created by the `construct` command. The assembly style also reads
+  files built with `construct -no_mutations T` and gzipped files (`.aln.gz`), which it unpacks to
+  `-tmp_dir` one at a time
+- **Libraries file**: Tab-delimited file with columns `lib_id` and `aln_fn`. In the assembly style each
+  library is one assembly whose contigs were aligned to the target contigs
+- **Contig table**: Tab-delimited file with columns `contig` and `length`; contigs not in the table are ignored
 
-## How Segmentation Works
+## How Segmentation Works (reads style)
 
 ### 1. Breakpoint Detection
 
@@ -112,9 +141,45 @@ Selected breakpoints are used to define genomic segments:
 - All segments are retained (even if shorter than threshold)
 - Warning is issued for segments shorter than `min_segment_length`
 
+## How Segmentation Works (assembly style)
+
+The alignments are of contigs against contigs: the target assembly against itself and other assemblies
+against it. An element present in many copies or many assemblies gives many alignments that start and end
+at the same two positions of a target contig.
+
+### 1. Alignments
+
+An alignment is kept if it spans at least `min_interval_length` bp of the target contig and has at most
+`max_interval_mutations_percent` mutations per aligned bp. With `min_flank_length` above 0, each end must
+also be followed by at least that many unaligned bp of the aligned contig, or lie within `max_margin` bp
+of the end of the target contig.
+
+### 2. Candidate intervals
+
+Every distinct (start, end) pair of kept alignments on a contig is a candidate. Its support is the
+number of kept alignments whose start and end both lie within `max_margin` bp of it; its libraries are
+the libraries these alignments come from. Candidates with support below `min_interval_support` are dropped.
+
+### 3. Selection among overlapping intervals
+
+The weight of a candidate is its support (or its number of libraries), multiplied by its length to the
+power `interval_length_power`. Candidates that share more than `max_margin` bp, directly or through other
+candidates, form a group. Within a group candidates are taken by decreasing weight (ties: longer first):
+
+- `group`: only the heaviest candidate of the group is selected.
+- `greedy`: a candidate is selected unless it shares more than `max_margin` bp with a candidate already
+  selected. A group of chained overlaps can therefore yield several intervals that do not overlap.
+
+### 4. Breakpoints and segments
+
+Both ends of each selected interval become breakpoints (types `interval_start` and `interval_end`), except
+at the ends of the contig. Segments are then generated as in the reads style.
+
 ## Output Files
 
-All output files are written to the specified output directory:
+All output files are written to the specified output directory. The reads style writes
+`read_breakpoints.txt`, `breakpoints.txt`, `breakpoints_support.txt`, `breakpoints_coverage.txt` and
+`segments.txt`. The assembly style writes `intervals.txt`, `breakpoints.txt` and `segments.txt`.
 
 ### read_breakpoints.txt
 Individual breakpoint calls from reads, per library.
@@ -136,9 +201,9 @@ Aggregated breakpoints across all libraries.
 - `breakpoint_id`: Unique breakpoint identifier (b1, b2, ...)
 - `contig`: Contig name
 - `coord`: Breakpoint coordinate (1-based)
-- `type`: Breakpoint type (dangle_left/dangle_right)
-- `read_support`: Total read support across all libraries
-- `frequency`: Frequency (read_support / total_coverage)
+- `type`: Breakpoint type (dangle_left/dangle_right; interval_start/interval_end in the assembly style)
+- `read_support`: Total read support across all libraries (assembly style: support of the interval)
+- `frequency`: Frequency (read_support / total_coverage; 1 in the assembly style)
 - `selected`: Whether breakpoint passed selection thresholds (T/F)
 - `is_segment_break`: Whether breakpoint was used to define segments (T/F)
 
@@ -157,6 +222,19 @@ Matrix of coverage per breakpoint per library.
 - Rows: Breakpoints
 - Columns: Libraries
 - Values: Number of reads covering the breakpoint position
+
+### intervals.txt
+Candidate intervals (assembly style), coordinates 1-based and inclusive.
+
+**Columns:**
+- `interval`: Interval identifier (i1, i2, ...)
+- `contig`: Contig name
+- `start`, `end`, `length`: Interval coordinates and length
+- `support`: Number of alignments sharing both ends
+- `libraries`: Number of libraries these alignments come from
+- `weight`: Weight used for selection
+- `group`: Group of overlapping candidates
+- `selected`: Whether the interval was selected (T/F)
 
 ### segments.txt
 Final genomic segments defined by filtered breakpoints.
