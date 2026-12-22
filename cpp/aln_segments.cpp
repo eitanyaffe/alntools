@@ -24,7 +24,9 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     params.add_parser("min_breakpoint_frequency", new ParserDouble("minimum frequency for selecting breakpoints (default 0.2)", 0.2), false);
     params.add_parser("min_segment_length", new ParserInteger("minimum segment length for filtering breakpoints (default 200)", 200), false);
     params.add_parser("max_segment_length", new ParserInteger("maximum segment length before splitting, 0 to disable (default 0)", 0), false);
-    params.add_parser("style", new ParserString("breakpoints from reads (reads) or from intervals shared by aligned contigs (assembly)", "reads"), false);
+    params.add_parser("style", new ParserString("breakpoints from reads (reads), from intervals shared by aligned contigs (assembly), or from a table of earlier breakpoints with catalog instances cut first (catalog)", "reads"), false);
+    params.add_parser("ifn_breakpoints", new ParserFilename("catalog style: breakpoints.txt of an earlier reads-style run"), false);
+    params.add_parser("ifn_instances", new ParserFilename("catalog style: table with instance, contig, start, end (1-based, inclusive) and element columns"), false);
     params.add_parser("min_interval_support", new ParserInteger("assembly style: minimum number of alignments in the group of an interval (default 20)", 20), false);
     params.add_parser("max_interval_mutations_percent", new ParserDouble("assembly style: maximum mutations percentage of an alignment that supports an interval (default 1)", 1.0), false);
     params.add_parser("min_interval_length", new ParserInteger("assembly style: minimum interval length (default 200)", 200), false);
@@ -46,7 +48,15 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     string ifn_aln = params.get_string("ifn_aln");
     string ifn_libraries = params.get_string("ifn_libraries");
     
-    if (ifn_aln.empty() && ifn_libraries.empty()) {
+    bool is_catalog = (params.get_string("style") == "catalog");
+    if (is_catalog && (params.get_string("ifn_breakpoints").empty() ||
+                       params.get_string("ifn_instances").empty() ||
+                       !ifn_aln.empty() || !ifn_libraries.empty())) {
+        cerr << "error: catalog style takes ifn_breakpoints and ifn_instances, and no alignments" << endl;
+        exit(1);
+    }
+
+    if (!is_catalog && ifn_aln.empty() && ifn_libraries.empty()) {
         cerr << "error: either ifn_aln (single library) or ifn_libraries (multi-library) must be provided" << endl;
         exit(1);
     }
@@ -120,8 +130,8 @@ void segments_params(const char* name, int argc, char** argv, Parameters& params
     }
 
     string style = params.get_string("style");
-    if (style != "reads" && style != "assembly") {
-        cerr << "error: style must be reads or assembly" << endl;
+    if (style != "reads" && style != "assembly" && style != "catalog") {
+        cerr << "error: style must be reads, assembly or catalog" << endl;
         exit(1);
     }
 
@@ -183,6 +193,23 @@ int segments_main(const char* name, int argc, char** argv)
     cout << "  min_segment_length: " << min_segment_length << endl;
     cout << "  max_segment_length: " << max_segment_length << endl;
 
+    if (odir.empty()) {
+        cerr << "error: odir must be provided" << endl;
+        exit(1);
+    }
+
+    if (style == "catalog") {
+        map<string, AlignmentStore> no_stores;
+        SegmentationManager manager(no_stores, ifn_contig_table, max_margin, min_anchor_length,
+                                    min_dangle_length, max_anchor_mutations_percent,
+                                    min_alignment_distance, min_breakpoint_read_support,
+                                    min_breakpoint_frequency, min_segment_length, max_segment_length);
+        manager.execute_catalog(params.get_string("ifn_breakpoints"), params.get_string("ifn_instances"));
+        manager.write_to_csv(odir);
+        cout << "segments command completed successfully" << endl;
+        return 0;
+    }
+
     // create library files map
     map<string, string> library_files;
     vector<string> library_ids;
@@ -198,11 +225,6 @@ int segments_main(const char* name, int argc, char** argv)
         read_library_table(ifn_libraries, library_files, library_ids);
     }
 
-    if (odir.empty()) {
-        cerr << "error: odir must be provided" << endl;
-        exit(1);
-    }
-    
     map<string, AlignmentStore> stores;
 
     if (style == "assembly") {

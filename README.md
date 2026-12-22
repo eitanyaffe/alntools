@@ -4,7 +4,7 @@
 
 - **Fast binary storage** of read alignments from PAF format with mutation encoding
 - **Genome rearrangement detection** for identifying large insertions, deletions, and inversions from read alignment patterns
-- **Segmentation analysis** for cutting contigs into segments at breakpoints, taken either from read alignment patterns across multiple libraries or from intervals shared by contigs of other assemblies aligned to the contigs
+- **Segmentation analysis** for cutting contigs into segments at breakpoints, taken from read alignment patterns across multiple libraries, from intervals shared by contigs of other assemblies aligned to the contigs, or from a table of instances of known elements
 - **Five query modes** for flexible analysis:
   - **Full mode**: Retrieves complete read, alignment and mutation details with read-based height calculations for stacked visualization
   - **Pileup mode**: Provides position-by-position mutation summaries for variant analysis
@@ -73,7 +73,7 @@ Tested on macOS 13.3.1 and Ubuntu 20.04 / 22.04.
 | [coverage](docs/commands/coverage.md) | Generate alignment coverage statistics | [→](docs/commands/coverage.md) |
 | [breaks](docs/commands/breaks.md) | Find positions with excessive read start/end clustering | [→](docs/commands/breaks.md) |
 | [rearrange](docs/commands/rearrange.md) | Detect genome rearrangements from read alignments | [→](docs/commands/rearrange.md) |
-| [segments](docs/commands/segments.md) | Cut contigs into segments at breakpoints from reads or from aligned assemblies | [→](docs/commands/segments.md) |
+| [segments](docs/commands/segments.md) | Cut contigs into segments at breakpoints from reads, aligned assemblies or known element instances | [→](docs/commands/segments.md) |
 | [cov_matrix](docs/commands/cov_matrix.md) | Compute per-base coverage matrix for segments across libraries | [→](docs/commands/cov_matrix.md) |
 | [csegment_coverage](docs/commands/csegment_coverage.md) | Compute coverage statistics for csegments (clustered segments) across libraries | [→](docs/commands/csegment_coverage.md) |
 | [seg_matrix](docs/commands/seg_matrix.md) | Generate segment adjacency and reach matrices from read alignments | [→](docs/commands/seg_matrix.md) |

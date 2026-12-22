@@ -1,9 +1,10 @@
 # segments
 
-Cuts contigs into segments at breakpoints. The breakpoints come from one of two sources, chosen with `-style`:
+Cuts contigs into segments at breakpoints. The breakpoints come from one of three sources, chosen with `-style`:
 
 - `reads` (default): reads aligned to the contigs. A breakpoint is where reads dangle away from the contig.
 - `assembly`: contigs of other assemblies (and of the same assembly) aligned to the contigs. A breakpoint is an end of an interval whose two ends are shared by a group of alignments.
+- `catalog`: a table of instances of known elements on the contigs, and the breakpoints of an earlier `reads` run. The instances are cut first, and the breakpoints are kept outside them.
 
 ## Syntax
 
@@ -11,6 +12,9 @@ Cuts contigs into segments at breakpoints. The breakpoints come from one of two 
 alntools segments -ifn_aln <input.aln> -ifn_contig_table <contigs.txt> -odir <output_dir> [options]
 # OR for multi-library analysis:
 alntools segments -ifn_libraries <libraries.txt> -ifn_contig_table <contigs.txt> -odir <output_dir> [options]
+# OR for the catalog style, which reads no alignments:
+alntools segments -style catalog -ifn_breakpoints <breakpoints.txt> -ifn_instances <instances.txt> \
+  -ifn_contig_table <contigs.txt> -odir <output_dir> [options]
 ```
 
 ## Parameters
@@ -19,10 +23,11 @@ alntools segments -ifn_libraries <libraries.txt> -ifn_contig_table <contigs.txt>
 * Either `-ifn_aln <fn>`: Single ALN file (treated as library "sample")
 * Or `-ifn_libraries <fn>`: Tab-delimited library table with header columns `lib_id` and `aln_fn`
 * `-ifn_contig_table <fn>`: Tab-delimited contig table with header columns `contig` and `length`
-* `-odir <dir>`: Output directory for result files
+* `-odir <dir>`: Output directory for result files; it must exist
+* Catalog style: `-ifn_breakpoints <fn>` and `-ifn_instances <fn>` take the place of the alignments
 
 **Style:**
-* `-style <reads|assembly>`: Source of the breakpoints (default: reads)
+* `-style <reads|assembly|catalog>`: Source of the breakpoints (default: reads)
 
 **Breakpoint Detection Parameters (reads style):**
 * `-max_margin <int>`: Maximum margin tolerance for breakpoint clustering (default: 20)
@@ -45,7 +50,11 @@ alntools segments -ifn_libraries <libraries.txt> -ifn_contig_table <contigs.txt>
 * `-interval_length_power <double>`: The weight is multiplied by the interval length to this power; 0 ignores length (default: 0)
 * `-tmp_dir <dir>`: Directory for unpacking gzipped ALN files (default: /tmp)
 
-**Segment Generation Parameters (both styles):**
+**Catalog Parameters (catalog style):**
+* `-ifn_breakpoints <fn>`: `breakpoints.txt` written by an earlier run in the reads style
+* `-ifn_instances <fn>`: Tab-delimited table with header columns `instance`, `contig`, `start`, `end` (1-based, inclusive) and `element`
+
+**Segment Generation Parameters (all styles):**
 * `-min_segment_length <int>`: Minimum segment length for filtering breakpoints (default: 200)
 * `-max_segment_length <int>`: Segments longer than this are split by artificial breakpoints; 0 disables splitting (default: 0)
 
@@ -67,6 +76,10 @@ alntools segments -style assembly -ifn_libraries assemblies.txt -ifn_contig_tabl
   -odir output/segments \
   -min_interval_support 20 \
   -max_interval_mutations_percent 1
+
+# Catalog style: instances of known elements are cut first, breakpoints from reads fill in around them
+alntools segments -style catalog -ifn_breakpoints output/reads/breakpoints.txt \
+  -ifn_instances instances.txt -ifn_contig_table contigs.txt -odir output/segments
 ```
 
 ## Input File Formats
@@ -77,6 +90,10 @@ alntools segments -style assembly -ifn_libraries assemblies.txt -ifn_contig_tabl
 - **Libraries file**: Tab-delimited file with columns `lib_id` and `aln_fn`. In the assembly style each
   library is one assembly whose contigs were aligned to the target contigs
 - **Contig table**: Tab-delimited file with columns `contig` and `length`; contigs not in the table are ignored
+- **Breakpoints file** (catalog style): `breakpoints.txt` of a reads-style run on the same contigs. Only
+  its `selected` breakpoints can cut
+- **Instances file** (catalog style): one row per instance of an element on a contig. Extra columns are
+  ignored. Instances may overlap; how they were found is up to the caller
 
 ## How Segmentation Works (reads style)
 
@@ -181,11 +198,38 @@ cut by intervals taken after it.
 
 Segments are generated from the breakpoints as in the reads style.
 
+## How Segmentation Works (catalog style)
+
+The instances stand for elements whose copies are known beforehand, for example from a catalog of
+elements mapped to the contigs. Each instance should come out as one segment, also where no read
+breaks at its ends.
+
+### 1. Instance cuts
+
+Each instance gives two breakpoints, one before its first base and one at its last base (types
+`catalog_start` and `catalog_end`); an end at a contig end gives none. All of them are kept, so every
+instance is cut at both ends, and the stretch between two close instances is a segment of its own that
+may be shorter than `min_segment_length`. Instances are expected not to overlap; where two do, the part
+they share becomes a segment.
+
+### 2. Breakpoints from reads
+
+A selected breakpoint of the input table is kept if it is not inside an instance, and is at least
+`min_segment_length` bp from the kept positions on both sides and from both contig ends. They are
+taken from left to right, after all instance cuts.
+
+### 3. Segments
+
+Segments are created between consecutive kept positions, and split by `max_segment_length` as in the
+reads style. `instance_segments.txt` gives, for each instance, the segment that holds its middle, which
+has the start and end of the instance unless instances overlap.
+
 ## Output Files
 
 All output files are written to the specified output directory. The reads style writes
 `read_breakpoints.txt`, `breakpoints.txt`, `breakpoints_support.txt`, `breakpoints_coverage.txt` and
-`segments.txt`. The assembly style writes `intervals.txt`, `breakpoints.txt` and `segments.txt`.
+`segments.txt`. The assembly style writes `intervals.txt`, `breakpoints.txt` and `segments.txt`. The catalog style
+writes `instance_segments.txt`, `breakpoints.txt` and `segments.txt`.
 
 ### read_breakpoints.txt
 Individual breakpoint calls from reads, per library.
@@ -204,10 +248,11 @@ Individual breakpoint calls from reads, per library.
 Aggregated breakpoints across all libraries.
 
 **Columns:**
-- `breakpoint_id`: Unique breakpoint identifier (b1, b2, ...)
+- `breakpoint_id`: Unique breakpoint identifier (b1, b2, ...; c1, c2, ... for instance cuts in the catalog style)
 - `contig`: Contig name
 - `coord`: Breakpoint coordinate (1-based)
-- `type`: Breakpoint type (dangle_left/dangle_right; interval_start/interval_end in the assembly style)
+- `type`: Breakpoint type (dangle_left/dangle_right; interval_start/interval_end in the assembly style;
+  catalog_start/catalog_end for instance cuts in the catalog style)
 - `read_support`: Total read support across all libraries (assembly style: support of the interval)
 - `frequency`: Frequency (read_support / total_coverage; 1 in the assembly style)
 - `selected`: Whether breakpoint passed selection thresholds (T/F)
@@ -242,6 +287,15 @@ Intervals with enough support (assembly style), coordinates 1-based and inclusiv
 - `selected`: Whether the interval was given a part of the contig (T/F)
 - `start_called`, `end_called`: Whether each end became a breakpoint (T/F)
 - `kept_start`, `kept_end`: The part of the contig given to the interval (NA if not selected)
+
+### instance_segments.txt
+Instances and the segments that hold them (catalog style).
+
+**Columns:**
+- `instance`, `element`: Identifiers from the instances file
+- `contig`, `start`, `end`: Instance coordinates
+- `segment`: Segment that holds the middle of the instance
+- `segment_start`, `segment_end`: Coordinates of that segment
 
 ### segments.txt
 Final genomic segments defined by filtered breakpoints.

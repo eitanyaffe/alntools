@@ -44,6 +44,21 @@ struct Segment {
           length(end >= start ? end - start + 1 : 0), start_breakpoint_id(start_bp_id), end_breakpoint_id(end_bp_id) {}
 };
 
+// an occurrence of a catalog element on a contig; coordinates are 1-based and inclusive
+struct CatalogInstance {
+    std::string instance_id;
+    std::string contig_id;
+    uint32_t start;
+    uint32_t end;
+    std::string element;
+    // the segment that holds the middle of the instance
+    std::string segment_id;
+    uint32_t segment_start;
+    uint32_t segment_end;
+
+    CatalogInstance() : start(0), end(0), segment_start(0), segment_end(0) {}
+};
+
 // main segmentation manager class
 class SegmentationManager {
 private:
@@ -74,6 +89,10 @@ private:
     std::vector<SegInterval> intervals;
     bool assembly_style = false;
 
+    // catalog style: instances that are cut first, by contig and sorted by start
+    std::map<std::string, std::vector<CatalogInstance>> contig_instances;
+    bool catalog_style = false;
+
 public:
     SegmentationManager(const std::map<std::string, AlignmentStore>& stores,
                        const std::string& ifn_contig_table,
@@ -102,6 +121,11 @@ public:
                           double weight_length_power,
                           const std::string& tmp_dir);
     
+    // catalog style: breakpoints called from reads in an earlier run are read from their table.
+    // every instance is cut at both ends, and a breakpoint is kept only outside the instances
+    // and far enough from the cuts for a segment of its own
+    void execute_catalog(const std::string& ifn_breakpoints, const std::string& ifn_instances);
+
     // output functions
     void write_to_csv(const std::string& odir);
     
@@ -147,6 +171,16 @@ private:
 
     // breakpoints at the interval ends that were called
     void set_interval_breakpoints();
+
+    // catalog style
+    void load_breakpoints(const std::string& ifn);
+    void load_instances(const std::string& ifn);
+    void set_catalog_breakpoints();
+    void filter_catalog_contig(const std::string& contig_id, uint32_t contig_length,
+                               const std::vector<AggregateBreakpoint*>& bps,
+                               std::vector<AggregateBreakpoint*>& filtered_bps);
+    void assign_instance_segments();
+    void write_instance_segments_file(const std::string& odir);
 };
 
 #endif // SEGMENTATION_MANAGER_H
