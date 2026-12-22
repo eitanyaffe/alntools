@@ -179,20 +179,22 @@ static void read_table_columns(const string& ifn, const vector<string>& names,
     file.close();
 }
 
-void SegmentationManager::execute_catalog(const string& ifn_breakpoints, const string& ifn_instances)
+void SegmentationManager::execute_catalog(const string& ifn_breakpoints, const string& ifn_instances,
+                                          const string& ifn_base_segments)
 {
     cout << "executing catalog-style segmentation..." << endl;
     catalog_style = true;
 
     load_contig_table();
     load_breakpoints(ifn_breakpoints);
+    load_base_segments(ifn_base_segments);
     load_instances(ifn_instances);
+    place_instances();
     set_catalog_breakpoints();
     generate_segments();
-    cout << "breakpoints from reads inside an instance, left out: " << n_reads_inside << endl;
-    cout << "instance ends on a breakpoint from reads: " << n_catalog_on_reads
-         << ", cut on their own: " << n_catalog_added << endl;
+    cout << "catalog cuts added inside base segments: " << n_catalog_added << endl;
     assign_instance_segments();
+    build_segment_map();
 
     cout << "segmentation analysis completed" << endl;
 }
@@ -202,7 +204,7 @@ void SegmentationManager::load_breakpoints(const string& ifn)
     cout << "loading breakpoints from " << ifn << endl;
     vector<vector<string>> rows;
     read_table_columns(ifn, {"breakpoint_id", "contig", "coord", "type", "read_support",
-                             "frequency", "selected"}, rows);
+                             "frequency", "selected", "is_segment_break"}, rows);
 
     aggregate_breakpoints.clear();
     int n_selected = 0;
@@ -213,6 +215,8 @@ void SegmentationManager::load_breakpoints(const string& ifn)
         bp.read_support = stoi(row[4]);
         bp.frequency = stod(row[5]);
         bp.selected = (row[6] == "T");
+        // whether the earlier run cut here; kept until the cuts of this run are set
+        bp.is_segment_break = (row[7] == "T");
         n_selected += bp.selected;
         aggregate_breakpoints.push_back(bp);
     }
@@ -247,25 +251,106 @@ void SegmentationManager::load_instances(const string& ifn)
     cout << "loaded " << rows.size() << " instances on " << contig_instances.size() << " contigs" << endl;
 }
 
+void SegmentationManager::load_base_segments(const string& ifn)
+{
+    cout << "loading base segments from " << ifn << endl;
+    vector<vector<string>> rows;
+    read_table_columns(ifn, {"segment", "contig", "start", "end"}, rows);
+
+    contig_base_segments.clear();
+    for (const vector<string>& row : rows) {
+        massert(contig_lengths.find(row[1]) != contig_lengths.end(),
+                "contig %s of base segment %s is not in the contig table", row[1].c_str(), row[0].c_str());
+        BaseSegment base;
+        base.segment_id = row[0];
+        base.start = static_cast<uint32_t>(stoul(row[2]));
+        base.end = static_cast<uint32_t>(stoul(row[3]));
+        contig_base_segments[row[1]].push_back(base);
+    }
+
+    // the base segments of a contig cover it from end to end
+    for (auto& entry : contig_base_segments) {
+        vector<BaseSegment>& bases = entry.second;
+        sort(bases.begin(), bases.end(),
+             [](const BaseSegment& a, const BaseSegment& b) { return a.start < b.start; });
+        auto length_it = contig_lengths.find(entry.first);
+        massert(length_it != contig_lengths.end(), "contig %s is not in the contig table", entry.first.c_str());
+        uint32_t next_start = 1;
+        for (const BaseSegment& base : bases) {
+            massert(base.start == next_start && base.end >= base.start,
+                    "base segment %s does not continue the previous one on contig %s",
+                    base.segment_id.c_str(), entry.first.c_str());
+            next_start = base.end + 1;
+        }
+        massert(next_start == length_it->second + 1, "base segments do not cover contig %s",
+                entry.first.c_str());
+    }
+    massert(contig_base_segments.size() == contig_lengths.size(),
+            "base segments cover %d contigs, the contig table has %d",
+            (int)contig_base_segments.size(), (int)contig_lengths.size());
+    cout << "loaded " << rows.size() << " base segments on " << contig_base_segments.size()
+         << " contigs" << endl;
+}
+
+void SegmentationManager::place_instances()
+{
+    uint32_t margin = static_cast<uint32_t>(max_margin);
+    int n_used = 0, n_crossing = 0, n_whole = 0;
+    for (auto& entry : contig_instances) {
+        auto base_it = contig_base_segments.find(entry.first);
+        massert(base_it != contig_base_segments.end(), "contig %s has no base segments", entry.first.c_str());
+        const vector<BaseSegment>& bases = base_it->second;
+        for (CatalogInstance& instance : entry.second) {
+            uint32_t middle = instance.start + (instance.end - instance.start) / 2;
+            auto it = upper_bound(bases.begin(), bases.end(), middle,
+                                  [](uint32_t coord, const BaseSegment& base) { return coord < base.start; });
+            massert(it != bases.begin(), "no base segment holds instance %s", instance.instance_id.c_str());
+            const BaseSegment& base = *prev(it);
+            instance.base_segment_id = base.segment_id;
+
+            // an instance that reaches past the base segment by more than the margin is not cut
+            if (instance.start + margin < base.start || instance.end > base.end + margin) {
+                instance.used = false;
+                n_crossing++;
+                continue;
+            }
+            instance.used = true;
+            instance.cut_start = (instance.start <= base.start + margin) ? base.start : instance.start;
+            instance.cut_end = (instance.end + margin >= base.end) ? base.end : instance.end;
+            n_used++;
+            n_whole += (instance.cut_start == base.start && instance.cut_end == base.end);
+        }
+    }
+    cout << "instances within a base segment: " << n_used << ", of them the whole base segment: "
+         << n_whole << "; crossing a base breakpoint, not cut: " << n_crossing << endl;
+}
+
 void SegmentationManager::set_catalog_breakpoints()
 {
     int breakpoint_counter = 1;
 
-    // a coordinate is the last base before the cut; a contig end needs no breakpoint
+    // a coordinate is the last base before the cut; an end of the base segment needs no breakpoint
     for (const auto& entry : contig_instances) {
-        auto length_it = contig_lengths.find(entry.first);
-        massert(length_it != contig_lengths.end(), "contig %s is not in the contig table", entry.first.c_str());
-        uint32_t contig_length = length_it->second;
+        auto base_it = contig_base_segments.find(entry.first);
+        massert(base_it != contig_base_segments.end(), "contig %s has no base segments", entry.first.c_str());
+        const vector<BaseSegment>& bases = base_it->second;
         for (const CatalogInstance& instance : entry.second) {
-            if (instance.start > 1) {
+            if (!instance.used) {
+                continue;
+            }
+            auto it = upper_bound(bases.begin(), bases.end(), instance.cut_start,
+                                  [](uint32_t coord, const BaseSegment& base) { return coord < base.start; });
+            massert(it != bases.begin(), "no base segment holds instance %s", instance.instance_id.c_str());
+            const BaseSegment& base = *prev(it);
+            if (instance.cut_start > base.start) {
                 AggregateBreakpoint bp("c" + to_string(breakpoint_counter++), instance.contig_id,
-                                       instance.start - 1, "catalog_start");
+                                       instance.cut_start - 1, "catalog_start");
                 bp.selected = true;
                 aggregate_breakpoints.push_back(bp);
             }
-            if (instance.end < contig_length) {
+            if (instance.cut_end < base.end) {
                 AggregateBreakpoint bp("c" + to_string(breakpoint_counter++), instance.contig_id,
-                                       instance.end, "catalog_end");
+                                       instance.cut_end, "catalog_end");
                 bp.selected = true;
                 aggregate_breakpoints.push_back(bp);
             }
@@ -278,60 +363,37 @@ void SegmentationManager::filter_catalog_contig(const string& contig_id, uint32_
                                                 const vector<AggregateBreakpoint*>& bps,
                                                 vector<AggregateBreakpoint*>& filtered_bps)
 {
-    uint32_t min_length = static_cast<uint32_t>(min_segment_length);
-    uint32_t margin = static_cast<uint32_t>(max_margin);
     map<uint32_t, AggregateBreakpoint*> accepted;
 
-    vector<CatalogInstance> no_instances;
-    auto instance_it = contig_instances.find(contig_id);
-    const vector<CatalogInstance>& instances =
-        (instance_it != contig_instances.end()) ? instance_it->second : no_instances;
-
-    // breakpoints from reads come first, taken from left to right as in the reads style. one
-    // inside an instance, more than the margin from both of its ends, is left out
-    size_t index = 0;
-    uint32_t cover_start = 0, cover_end = 0;
-    uint32_t last_coord = 0;
+    // the cuts between base segments are kept as they are, each with its breakpoint
+    set<uint32_t> base_cuts;
+    auto base_it = contig_base_segments.find(contig_id);
+    massert(base_it != contig_base_segments.end(), "contig %s has no base segments", contig_id.c_str());
+    for (const BaseSegment& base : base_it->second) {
+        if (base.end < contig_length) {
+            base_cuts.insert(base.end);
+        }
+    }
     for (AggregateBreakpoint* bp : bps) {
         if (bp->type.compare(0, 7, "catalog") == 0) {
             continue;
         }
-        // of the instances that start at or before the cut, the one that reaches farthest
-        while (index < instances.size() && instances[index].start <= bp->coord + 1) {
-            if (instances[index].end > cover_end) {
-                cover_start = instances[index].start;
-                cover_end = instances[index].end;
-            }
-            index++;
-        }
-        if (cover_end > bp->coord + margin && bp->coord + 1 > cover_start + margin) {
-            n_reads_inside++;
-            continue;
-        }
-        if (bp->coord - last_coord >= min_length && contig_length - bp->coord >= min_length) {
+        bool was_break = bp->is_segment_break;
+        bp->is_segment_break = false;
+        if (was_break && base_cuts.find(bp->coord) != base_cuts.end() &&
+            accepted.find(bp->coord) == accepted.end()) {
             accepted[bp->coord] = bp;
-            last_coord = bp->coord;
         }
     }
+    massert(accepted.size() == base_cuts.size(),
+            "contig %s: %d cuts between base segments, %d of them with a breakpoint in the table",
+            contig_id.c_str(), (int)base_cuts.size(), (int)accepted.size());
 
-    // an instance end is cut as well, unless a breakpoint from reads within the margin stands for it
-    vector<AggregateBreakpoint*> added;
+    // catalog cuts lie inside base segments
     for (AggregateBreakpoint* bp : bps) {
         if (bp->type.compare(0, 7, "catalog") != 0) {
             continue;
         }
-        auto next_it = accepted.lower_bound(bp->coord);
-        bool on_reads = (next_it != accepted.end() && next_it->first - bp->coord <= margin);
-        if (!on_reads && next_it != accepted.begin()) {
-            on_reads = (bp->coord - prev(next_it)->first <= margin);
-        }
-        if (on_reads) {
-            n_catalog_on_reads++;
-        } else {
-            added.push_back(bp);
-        }
-    }
-    for (AggregateBreakpoint* bp : added) {
         if (accepted.find(bp->coord) == accepted.end()) {
             accepted[bp->coord] = bp;
             n_catalog_added++;
@@ -352,8 +414,7 @@ void SegmentationManager::assign_instance_segments()
         contig_segments[seg.contig_id].push_back(&seg);
     }
 
-    uint32_t margin = static_cast<uint32_t>(max_margin);
-    int n_exact = 0, n_near = 0, n_total = 0;
+    int n_exact = 0, n_used = 0;
     for (auto& entry : contig_instances) {
         auto seg_it = contig_segments.find(entry.first);
         massert(seg_it != contig_segments.end(), "contig %s has no segments", entry.first.c_str());
@@ -367,17 +428,60 @@ void SegmentationManager::assign_instance_segments()
             instance.segment_id = seg->segment_id;
             instance.segment_start = seg->start;
             instance.segment_end = seg->end;
-            n_total++;
-            n_exact += (seg->start == instance.start && seg->end == instance.end);
-            uint32_t d_start = seg->start > instance.start ? seg->start - instance.start
-                                                           : instance.start - seg->start;
-            uint32_t d_end = seg->end > instance.end ? seg->end - instance.end
-                                                     : instance.end - seg->end;
-            n_near += (d_start <= margin && d_end <= margin);
+            if (instance.used) {
+                n_used++;
+                n_exact += (seg->start == instance.cut_start && seg->end == instance.cut_end);
+            }
         }
     }
-    cout << "instances: " << n_total << ", one segment with both ends within the margin: " << n_near
-         << ", of them exact: " << n_exact << endl;
+    cout << "instances cut: " << n_used << ", of them one segment from cut to cut: " << n_exact << endl;
+}
+
+void SegmentationManager::build_segment_map()
+{
+    // instances that were cut, by contig and start of the cut
+    map<string, map<uint32_t, const CatalogInstance*>> cut_instances;
+    for (const auto& entry : contig_instances) {
+        for (const CatalogInstance& instance : entry.second) {
+            if (instance.used) {
+                cut_instances[entry.first][instance.cut_start] = &instance;
+            }
+        }
+    }
+
+    segment_map.clear();
+    int n_base = 0, n_instance = 0, n_flank = 0;
+    for (const Segment& seg : segments) {
+        auto base_it = contig_base_segments.find(seg.contig_id);
+        massert(base_it != contig_base_segments.end(), "contig %s has no base segments", seg.contig_id.c_str());
+        const vector<BaseSegment>& bases = base_it->second;
+        auto it = upper_bound(bases.begin(), bases.end(), seg.start,
+                              [](uint32_t coord, const BaseSegment& base) { return coord < base.start; });
+        massert(it != bases.begin(), "no base segment holds segment %s", seg.segment_id.c_str());
+        const BaseSegment& base = *prev(it);
+        massert(seg.end <= base.end, "segment %s is not within base segment %s",
+                seg.segment_id.c_str(), base.segment_id.c_str());
+
+        SegmentMapRow row;
+        row.segment_id = seg.segment_id;
+        row.base_segment_id = base.segment_id;
+        row.type = (seg.start == base.start && seg.end == base.end) ? "base" : "flank";
+        auto contig_it = cut_instances.find(seg.contig_id);
+        if (contig_it != cut_instances.end()) {
+            auto instance_it = contig_it->second.find(seg.start);
+            if (instance_it != contig_it->second.end() && instance_it->second->cut_end == seg.end) {
+                row.type = "instance";
+                row.instance_id = instance_it->second->instance_id;
+                row.element = instance_it->second->element;
+            }
+        }
+        n_base += (row.type == "base");
+        n_instance += (row.type == "instance");
+        n_flank += (row.type == "flank");
+        segment_map.push_back(row);
+    }
+    cout << "segments that are a whole base segment: " << n_base << ", instances: " << n_instance
+         << ", flanks: " << n_flank << endl;
 }
 
 void SegmentationManager::load_contig_table()
@@ -746,7 +850,7 @@ void SegmentationManager::create_segments_from_coords(const vector<uint32_t>& co
 {
     if (coords.empty()) {
         // no breakpoints, create single segment for entire contig
-        string seg_id = "s" + to_string(segment_counter++);
+        string seg_id = segment_prefix + to_string(segment_counter++);
         Segment seg(seg_id, contig_id, 1, contig_length, "", "");
         segments.push_back(seg);
         return;
@@ -754,7 +858,7 @@ void SegmentationManager::create_segments_from_coords(const vector<uint32_t>& co
     
     // create segment from start to first coordinate
     if (coords[0] > 1) {
-        string seg_id = "s" + to_string(segment_counter++);
+        string seg_id = segment_prefix + to_string(segment_counter++);
         // end breakpoint is at coords[0]
         string end_bp_id = "";
         auto end_it = coord_to_bp_id.find(coords[0]);
@@ -770,7 +874,7 @@ void SegmentationManager::create_segments_from_coords(const vector<uint32_t>& co
         if (coords[i] == coords[i + 1]) {
             continue;
         }
-        string seg_id = "s" + to_string(segment_counter++);
+        string seg_id = segment_prefix + to_string(segment_counter++);
         uint32_t seg_start = coords[i] + 1;
         uint32_t seg_end = coords[i + 1];
         // start breakpoint is at coords[i], end breakpoint is at coords[i+1]
@@ -790,7 +894,7 @@ void SegmentationManager::create_segments_from_coords(const vector<uint32_t>& co
     
     // create segment from last coordinate to end
     if (coords.back() < contig_length) {
-        string seg_id = "s" + to_string(segment_counter++);
+        string seg_id = segment_prefix + to_string(segment_counter++);
         uint32_t seg_start = coords.back() + 1;
         // start breakpoint is at coords.back()
         string start_bp_id = "";
@@ -835,7 +939,7 @@ void SegmentationManager::generate_segments()
         
         if (bp_it == contig_breakpoints.end()) {
             // no selected breakpoints for this contig - create single segment
-            string seg_id = "s" + to_string(segment_counter++);
+            string seg_id = segment_prefix + to_string(segment_counter++);
             Segment seg(seg_id, contig_id, 1, contig_length, "", "");
             segments.push_back(seg);
             continue;
@@ -921,6 +1025,7 @@ void SegmentationManager::write_to_csv(const string& odir)
         write_intervals_file(odir);
     } else if (catalog_style) {
         write_instance_segments_file(odir);
+        write_segment_map_file(odir);
     } else {
         write_read_breakpoints_file(odir);
         write_support_matrix_file(odir);
@@ -1080,7 +1185,7 @@ void SegmentationManager::write_instance_segments_file(const string& odir)
     ofstream file;
     safe_open_file_for_writing(filename, file);
 
-    file << "instance\telement\tcontig\tstart\tend\tsegment\tsegment_start\tsegment_end" << endl;
+    file << "instance\telement\tcontig\tstart\tend\tbase_segment\tused\tsegment\tsegment_start\tsegment_end" << endl;
 
     for (const auto& entry : contig_instances) {
         for (const CatalogInstance& instance : entry.second) {
@@ -1089,10 +1194,33 @@ void SegmentationManager::write_instance_segments_file(const string& odir)
                  << instance.contig_id << "\t"
                  << instance.start << "\t"
                  << instance.end << "\t"
+                 << instance.base_segment_id << "\t"
+                 << (instance.used ? "T" : "F") << "\t"
                  << instance.segment_id << "\t"
                  << instance.segment_start << "\t"
                  << instance.segment_end << endl;
         }
+    }
+
+    file.close();
+    cout << "wrote " << filename << endl;
+}
+
+void SegmentationManager::write_segment_map_file(const string& odir)
+{
+    string filename = odir + "/segment_map.txt";
+    ofstream file;
+    safe_open_file_for_writing(filename, file);
+
+    // instance and element are NA unless the segment is an instance
+    file << "segment\tbase_segment\ttype\tinstance\telement" << endl;
+
+    for (const SegmentMapRow& row : segment_map) {
+        file << row.segment_id << "\t"
+             << row.base_segment_id << "\t"
+             << row.type << "\t"
+             << (row.instance_id.empty() ? "NA" : row.instance_id) << "\t"
+             << (row.element.empty() ? "NA" : row.element) << endl;
     }
 
     file.close();

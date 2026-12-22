@@ -51,12 +51,35 @@ struct CatalogInstance {
     uint32_t start;
     uint32_t end;
     std::string element;
+    // the base segment that holds the middle of the instance; the instance is used if it lies
+    // within that segment, and is then cut at cut_start and cut_end
+    std::string base_segment_id;
+    bool used;
+    uint32_t cut_start;
+    uint32_t cut_end;
     // the segment that holds the middle of the instance
     std::string segment_id;
     uint32_t segment_start;
     uint32_t segment_end;
 
-    CatalogInstance() : start(0), end(0), segment_start(0), segment_end(0) {}
+    CatalogInstance() : start(0), end(0), used(false), cut_start(0), cut_end(0),
+                        segment_start(0), segment_end(0) {}
+};
+
+// a segment of the earlier reads-style run; catalog style cuts only inside these
+struct BaseSegment {
+    std::string segment_id;
+    uint32_t start;
+    uint32_t end;
+};
+
+// a segment with the base segment that contains it
+struct SegmentMapRow {
+    std::string segment_id;
+    std::string base_segment_id;
+    std::string type;
+    std::string instance_id;
+    std::string element;
 };
 
 // main segmentation manager class
@@ -89,11 +112,14 @@ private:
     std::vector<SegInterval> intervals;
     bool assembly_style = false;
 
-    // catalog style: instances that are cut first, by contig and sorted by start
+    // prefix of the segment identifiers
+    std::string segment_prefix = "s";
+
+    // catalog style: base segments and instances, by contig and sorted by start
+    std::map<std::string, std::vector<BaseSegment>> contig_base_segments;
     std::map<std::string, std::vector<CatalogInstance>> contig_instances;
+    std::vector<SegmentMapRow> segment_map;
     bool catalog_style = false;
-    int n_reads_inside = 0;
-    int n_catalog_on_reads = 0;
     int n_catalog_added = 0;
 
 public:
@@ -124,10 +150,13 @@ public:
                           double weight_length_power,
                           const std::string& tmp_dir);
     
-    // catalog style: breakpoints called from reads in an earlier run are read from their table
-    // and applied as in the reads style, leaving out those inside an instance. an instance end
-    // is cut as well, unless one of those breakpoints lies within max_margin of it
-    void execute_catalog(const std::string& ifn_breakpoints, const std::string& ifn_instances);
+    void set_segment_prefix(const std::string& prefix) { segment_prefix = prefix; }
+
+    // catalog style: the segments of an earlier reads-style run (base segments) are kept as
+    // they are. an instance that lies within one base segment is cut out of it; an instance
+    // end within max_margin of an end of the base segment is that end
+    void execute_catalog(const std::string& ifn_breakpoints, const std::string& ifn_instances,
+                         const std::string& ifn_base_segments);
 
     // output functions
     void write_to_csv(const std::string& odir);
@@ -178,12 +207,16 @@ private:
     // catalog style
     void load_breakpoints(const std::string& ifn);
     void load_instances(const std::string& ifn);
+    void load_base_segments(const std::string& ifn);
+    void place_instances();
     void set_catalog_breakpoints();
     void filter_catalog_contig(const std::string& contig_id, uint32_t contig_length,
                                const std::vector<AggregateBreakpoint*>& bps,
                                std::vector<AggregateBreakpoint*>& filtered_bps);
     void assign_instance_segments();
+    void build_segment_map();
     void write_instance_segments_file(const std::string& odir);
+    void write_segment_map_file(const std::string& odir);
 };
 
 #endif // SEGMENTATION_MANAGER_H

@@ -6,11 +6,14 @@ to be rebuilt.
 
 ## Unreleased
 
-- `segments -style catalog` applies the breakpoints of an earlier reads-style run outside the
-  instances of known elements, and adds the ends of the instances. It takes `-ifn_breakpoints` and
-  `-ifn_instances` in place of alignments. A breakpoint inside an instance is left out; an instance
-  end within `-max_margin` of a kept breakpoint is not cut on its own, and every other instance end
-  is cut. It writes `instance_segments.txt`, `breakpoints.txt` and `segments.txt`.
+- `segments -style catalog` keeps the segments of an earlier reads-style run (base segments) as
+  they are and cuts instances of known elements out of them. It takes `-ifn_breakpoints`,
+  `-ifn_base_segments` and `-ifn_instances` in place of alignments. An instance within one base
+  segment is cut at both ends, an end within `-max_margin` of an end of the base segment being that
+  end; an instance that crosses a cut between base segments is not cut. It writes `segment_map.txt`
+  (each segment with its base segment), `instance_segments.txt`, `breakpoints.txt` and
+  `segments.txt`.
+- `segments -segment_prefix` sets the prefix of the segment identifiers (default `s`).
 
 - `segments -style assembly` takes breakpoints from alignments of contigs against contigs instead of
   reads. Alignments whose two ends are close form a group, and a group of at least
