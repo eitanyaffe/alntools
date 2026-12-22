@@ -4,7 +4,7 @@ Cuts contigs into segments at breakpoints. The breakpoints come from one of thre
 
 - `reads` (default): reads aligned to the contigs. A breakpoint is where reads dangle away from the contig.
 - `assembly`: contigs of other assemblies (and of the same assembly) aligned to the contigs. A breakpoint is an end of an interval whose two ends are shared by a group of alignments.
-- `catalog`: a table of instances of known elements on the contigs, and the breakpoints of an earlier `reads` run. The instances are cut first, and the breakpoints are kept outside them.
+- `catalog`: a table of instances of known elements on the contigs, and the breakpoints of an earlier `reads` run. The breakpoints outside the instances cut as in the `reads` style, and the ends of the instances are cut in addition.
 
 ## Syntax
 
@@ -53,6 +53,7 @@ alntools segments -style catalog -ifn_breakpoints <breakpoints.txt> -ifn_instanc
 **Catalog Parameters (catalog style):**
 * `-ifn_breakpoints <fn>`: `breakpoints.txt` written by an earlier run in the reads style
 * `-ifn_instances <fn>`: Tab-delimited table with header columns `instance`, `contig`, `start`, `end` (1-based, inclusive) and `element`
+* `-max_margin <int>`: An instance end this close to a kept breakpoint is not cut on its own, and a breakpoint inside an instance is left out when farther than this from both of its ends (default: 20)
 
 **Segment Generation Parameters (all styles):**
 * `-min_segment_length <int>`: Minimum segment length for filtering breakpoints (default: 200)
@@ -201,28 +202,29 @@ Segments are generated from the breakpoints as in the reads style.
 ## How Segmentation Works (catalog style)
 
 The instances stand for elements whose copies are known beforehand, for example from a catalog of
-elements mapped to the contigs. Each instance should come out as one segment, also where no read
-breaks at its ends.
+elements mapped to the contigs. The contigs are cut as in the reads style outside the instances, so that
+segment ends stay where reads break, and at the ends of the instances, also where no read breaks at them.
+Each instance comes out as one segment.
 
-### 1. Instance cuts
+### 1. Breakpoints from reads
+
+A selected breakpoint of the input table is left out if it lies inside an instance, more than
+`max_margin` bp from both of its ends. The others are taken from left to right, and one is kept if it is
+at least `min_segment_length` bp from the last kept one and from both contig ends.
+
+### 2. Instance cuts
 
 Each instance gives two breakpoints, one before its first base and one at its last base (types
-`catalog_start` and `catalog_end`); an end at a contig end gives none. All of them are kept, so every
-instance is cut at both ends, and the stretch between two close instances is a segment of its own that
-may be shorter than `min_segment_length`. Instances are expected not to overlap; where two do, the part
-they share becomes a segment.
-
-### 2. Breakpoints from reads
-
-A selected breakpoint of the input table is kept if it is not inside an instance, and is at least
-`min_segment_length` bp from the kept positions on both sides and from both contig ends. They are
-taken from left to right, after all instance cuts.
+`catalog_start` and `catalog_end`); an end at a contig end gives none. An instance end within
+`max_margin` bp of a kept breakpoint from reads is not cut on its own: that breakpoint is the end of the
+instance. Every other instance end is kept, at any distance from other cuts, so a segment next to an
+instance may be shorter than `min_segment_length`. Instances are expected not to overlap.
 
 ### 3. Segments
 
 Segments are created between consecutive kept positions, and split by `max_segment_length` as in the
-reads style. `instance_segments.txt` gives, for each instance, the segment that holds its middle, which
-has the start and end of the instance unless instances overlap.
+reads style. `instance_segments.txt` gives, for each instance, the segment that holds its middle. Its
+start and end are those of the instance, or within `max_margin` bp of them.
 
 ## Output Files
 

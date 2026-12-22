@@ -92,6 +92,9 @@ private:
     // catalog style: instances that are cut first, by contig and sorted by start
     std::map<std::string, std::vector<CatalogInstance>> contig_instances;
     bool catalog_style = false;
+    int n_reads_inside = 0;
+    int n_catalog_on_reads = 0;
+    int n_catalog_added = 0;
 
 public:
     SegmentationManager(const std::map<std::string, AlignmentStore>& stores,
@@ -121,9 +124,9 @@ public:
                           double weight_length_power,
                           const std::string& tmp_dir);
     
-    // catalog style: breakpoints called from reads in an earlier run are read from their table.
-    // every instance is cut at both ends, and a breakpoint is kept only outside the instances
-    // and far enough from the cuts for a segment of its own
+    // catalog style: breakpoints called from reads in an earlier run are read from their table
+    // and applied as in the reads style, leaving out those inside an instance. an instance end
+    // is cut as well, unless one of those breakpoints lies within max_margin of it
     void execute_catalog(const std::string& ifn_breakpoints, const std::string& ifn_instances);
 
     // output functions

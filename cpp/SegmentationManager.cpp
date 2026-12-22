@@ -189,6 +189,9 @@ void SegmentationManager::execute_catalog(const string& ifn_breakpoints, const s
     load_instances(ifn_instances);
     set_catalog_breakpoints();
     generate_segments();
+    cout << "breakpoints from reads inside an instance, left out: " << n_reads_inside << endl;
+    cout << "instance ends on a breakpoint from reads: " << n_catalog_on_reads
+         << ", cut on their own: " << n_catalog_added << endl;
     assign_instance_segments();
 
     cout << "segmentation analysis completed" << endl;
@@ -276,47 +279,62 @@ void SegmentationManager::filter_catalog_contig(const string& contig_id, uint32_
                                                 vector<AggregateBreakpoint*>& filtered_bps)
 {
     uint32_t min_length = static_cast<uint32_t>(min_segment_length);
+    uint32_t margin = static_cast<uint32_t>(max_margin);
     map<uint32_t, AggregateBreakpoint*> accepted;
-
-    // catalog cuts come first and are all kept, so that every instance is cut at both ends
-    for (AggregateBreakpoint* bp : bps) {
-        if (bp->type.compare(0, 7, "catalog") != 0) {
-            continue;
-        }
-        if (accepted.find(bp->coord) == accepted.end()) {
-            accepted[bp->coord] = bp;
-        }
-    }
 
     vector<CatalogInstance> no_instances;
     auto instance_it = contig_instances.find(contig_id);
     const vector<CatalogInstance>& instances =
         (instance_it != contig_instances.end()) ? instance_it->second : no_instances;
 
-    // other breakpoints are kept outside the instances, away from the cuts kept so far
+    // breakpoints from reads come first, taken from left to right as in the reads style. one
+    // inside an instance, more than the margin from both of its ends, is left out
     size_t index = 0;
-    uint32_t reach = 0;
+    uint32_t cover_start = 0, cover_end = 0;
+    uint32_t last_coord = 0;
     for (AggregateBreakpoint* bp : bps) {
         if (bp->type.compare(0, 7, "catalog") == 0) {
             continue;
         }
-        // reach: the largest end among the instances that start at or before the cut
-        while (index < instances.size() && instances[index].start <= bp->coord) {
-            reach = max(reach, instances[index].end);
+        // of the instances that start at or before the cut, the one that reaches farthest
+        while (index < instances.size() && instances[index].start <= bp->coord + 1) {
+            if (instances[index].end > cover_end) {
+                cover_start = instances[index].start;
+                cover_end = instances[index].end;
+            }
             index++;
         }
-        if (bp->coord < reach) {
+        if (cover_end > bp->coord + margin && bp->coord + 1 > cover_start + margin) {
+            n_reads_inside++;
             continue;
         }
-        uint32_t prev_coord = 0;
-        auto next_it = accepted.upper_bound(bp->coord);
-        if (next_it != accepted.begin()) {
-            prev_coord = prev(next_it)->first;
-        }
-        bool room_right = (next_it == accepted.end()) || (next_it->first - bp->coord >= min_length);
-        if (bp->coord - prev_coord >= min_length && room_right &&
-            contig_length - bp->coord >= min_length) {
+        if (bp->coord - last_coord >= min_length && contig_length - bp->coord >= min_length) {
             accepted[bp->coord] = bp;
+            last_coord = bp->coord;
+        }
+    }
+
+    // an instance end is cut as well, unless a breakpoint from reads within the margin stands for it
+    vector<AggregateBreakpoint*> added;
+    for (AggregateBreakpoint* bp : bps) {
+        if (bp->type.compare(0, 7, "catalog") != 0) {
+            continue;
+        }
+        auto next_it = accepted.lower_bound(bp->coord);
+        bool on_reads = (next_it != accepted.end() && next_it->first - bp->coord <= margin);
+        if (!on_reads && next_it != accepted.begin()) {
+            on_reads = (bp->coord - prev(next_it)->first <= margin);
+        }
+        if (on_reads) {
+            n_catalog_on_reads++;
+        } else {
+            added.push_back(bp);
+        }
+    }
+    for (AggregateBreakpoint* bp : added) {
+        if (accepted.find(bp->coord) == accepted.end()) {
+            accepted[bp->coord] = bp;
+            n_catalog_added++;
         }
     }
 
@@ -334,7 +352,8 @@ void SegmentationManager::assign_instance_segments()
         contig_segments[seg.contig_id].push_back(&seg);
     }
 
-    int n_exact = 0, n_total = 0;
+    uint32_t margin = static_cast<uint32_t>(max_margin);
+    int n_exact = 0, n_near = 0, n_total = 0;
     for (auto& entry : contig_instances) {
         auto seg_it = contig_segments.find(entry.first);
         massert(seg_it != contig_segments.end(), "contig %s has no segments", entry.first.c_str());
@@ -350,9 +369,15 @@ void SegmentationManager::assign_instance_segments()
             instance.segment_end = seg->end;
             n_total++;
             n_exact += (seg->start == instance.start && seg->end == instance.end);
+            uint32_t d_start = seg->start > instance.start ? seg->start - instance.start
+                                                           : instance.start - seg->start;
+            uint32_t d_end = seg->end > instance.end ? seg->end - instance.end
+                                                     : instance.end - seg->end;
+            n_near += (d_start <= margin && d_end <= margin);
         }
     }
-    cout << "instances: " << n_total << ", cut exactly as one segment: " << n_exact << endl;
+    cout << "instances: " << n_total << ", one segment with both ends within the margin: " << n_near
+         << ", of them exact: " << n_exact << endl;
 }
 
 void SegmentationManager::load_contig_table()
